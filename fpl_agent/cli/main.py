@@ -8,6 +8,8 @@ so you can simply run:
     python fpl_agent.py memory --help    # overrides, locked/banned players, notes
     python fpl_agent.py backtest         # check forecast accuracy on past gameweeks
     python fpl_agent.py hypotheses       # re-test open hypotheses (run after each gameweek)
+    python fpl_agent.py shadow -m ID ... # your own no-model team (start, transfer, lineup, show)
+    python fpl_agent.py track -m ID      # model gain: account vs shadow team, and vs the league
     python fpl_agent.py backtest-chase   # test the chase setting on past gameweeks
     python fpl_agent.py api              # JSON API for the web app
 
@@ -31,11 +33,13 @@ from rich.panel import Panel
 from rich.table import Table
 
 from fpl_agent import engine
-from fpl_agent.data_ingest import FPLStore
+from fpl_agent.data_ingest import FPLClient, FPLStore
 from fpl_agent.engine import POS, EngineError, Plan, PlanOptions
 from fpl_agent.forecast import hypotheses as hyp
 from fpl_agent.forecast.backtest import backtest as run_backtest
 from fpl_agent.memory import AgentMemory
+from fpl_agent.shadow import Shadow, ShadowError
+from fpl_agent.tracking import league_before_after, lineup_from_picks, mean_ci, week_points
 
 load_dotenv(Path(__file__).resolve().parents[2] / ".env")
 
@@ -621,8 +625,21 @@ def hypotheses(ctx: click.Context, log_path: str | None) -> None:
     with console.status(f"Testing on GW{cutoffs[0] + 1}–{last_done}…"):
         preds = hyp.return_predictions(players, history, fixtures, teams, scoring, cutoffs)
         res = hyp.check_outliers_in_tight_games(preds)
+        res2 = hyp.check_attacker_fixture_sensitivity(
+            hyp.fixture_effect_predictions(players, history, fixtures, teams, scoring, cutoffs))
     log_path = log_path or str(Path(ctx.obj["db"]).resolve().parent / "hypothesis_log.json")
     trend = hyp.log_result(log_path, res, last_done)
+    trend2 = hyp.log_result(log_path, res2, last_done)
+    _print_h1(res, trend)
+    console.print()
+    _print_h2(res2, trend2)
+    console.print(f"[dim]Logged to {log_path}[/]")
+
+
+_VERDICT_COLOUR = {"supported": "green", "contradicted": "red"}
+
+
+def _print_h1(res: dict, trend: list[dict]) -> None:
 
     console.print(f"[bold]H1 · outliers in tight games[/]  [dim]{hyp.H1_TEXT}[/]")
     if "table" not in res:
@@ -637,7 +654,7 @@ def hypotheses(ctx: click.Context, log_path: str | None) -> None:
                   f"{r['ratio']:.2f}", f"{int(r['n'])}")
     console.print(t)
     ci = lambda k: f"[{res[k + '_ci'][0]:+.2f}, {res[k + '_ci'][1]:+.2f}]"  # noqa: E731
-    colour = {"supported": "green", "contradicted": "red"}.get(res["verdict"], "yellow")
+    colour = _VERDICT_COLOUR.get(res["verdict"], "yellow")
     console.print(
         f"Hard fixtures, fringe − star: [bold]{res['hard_gap']:+.2f}[/] {ci('hard_gap')}  (H1 expects > 0)\n"
         f"Easy fixtures, fringe − star: [bold]{res['easy_gap']:+.2f}[/] {ci('easy_gap')}  (H1 expects < 0)\n"
@@ -648,7 +665,272 @@ def hypotheses(ctx: click.Context, log_path: str | None) -> None:
         console.print("Trend: " + " · ".join(
             f"GW{e['through_gw']} {e.get('interaction', float('nan')):+.2f} ({e['verdict']})"
             for e in trend[-8:]))
-    console.print(f"[dim]Logged to {log_path}[/]")
+
+
+def _print_h2(res: dict, trend: list[dict]) -> None:
+    console.print(f"[bold]H2 · attackers follow the fixture[/]  [dim]{hyp.H2_TEXT}[/]")
+    if "table" not in res:
+        console.print(f"[yellow]{res['verdict']}[/] ({res['n']} player-weeks)")
+        return
+    t = Table(title=f"MID/FWD by the model's fixture effect, GW{res['gameweeks'][0]}–"
+                    f"{res['gameweeks'][1]} ({res['n']} player-weeks)")
+    for col in ("Fixture", "Fixture effect", "Predicted", "Actual", "n"):
+        t.add_column(col, justify="left" if col == "Fixture" else "right")
+    for r in res["table"]:
+        t.add_row(r["fixture"], f"{r['mean_fixture']:+.2f}", f"{r['predicted']:.2f}",
+                  f"{r['actual']:.2f}", f"{int(r['n'])}")
+    console.print(t)
+    ci = res["slope_ci"]
+    colour = _VERDICT_COLOUR.get(res["verdict"], "yellow")
+    console.print(f"Real points move [bold]{res['slope']:.2f}×[/] the model's fixture effect "
+                  f"[{ci[0]:.2f}, {ci[1]:.2f}]  (H2 expects > 1) → [{colour}]{res['verdict']}[/]")
+    if "gk_def_slope" in res:
+        g = res["gk_def_slope_ci"]
+        console.print(f"[dim]GK/DEF for comparison: {res['gk_def_slope']:.2f}× [{g[0]:.2f}, {g[1]:.2f}][/]")
+    console.print("[dim]1.00 = the model's fixture swing is the right size. "
+                  "'Supported' needs the whole interval above 1.[/]")
+    if len(trend) > 1:
+        console.print("Trend: " + " · ".join(
+            f"GW{e['through_gw']} {e.get('slope', float('nan')):.2f}× ({e['verdict']})"
+            for e in trend[-8:]))
+
+
+# -- track & shadow -----------------------------------------------------------
+
+def _next_deadline_gw(ctx) -> tuple[int, str]:
+    """The next gameweek whose deadline hasn't passed, and that deadline (UTC ISO)."""
+    from datetime import datetime, timezone
+    store = FPLStore(db_path=ctx.obj["db"])
+    try:
+        gws = store.gameweeks_df()
+    finally:
+        store.close()
+    now = datetime.now(timezone.utc).isoformat()
+    ahead = gws[gws["deadline_time"].fillna("") > now].sort_values("id")
+    if ahead.empty:
+        raise click.ClickException("No deadlines left this season.")
+    r = ahead.iloc[0]
+    return int(r["id"]), str(r["deadline_time"])
+
+
+def _max_ft(ctx) -> int:
+    store = FPLStore(db_path=ctx.obj["db"])
+    try:
+        return store.max_free_transfers()
+    finally:
+        store.close()
+
+
+def _shadow_player(players: pd.DataFrame, query: str, prefer: list[int] | None = None) -> int:
+    """A player by name or id; an ambiguous name is settled by *prefer* (e.g. the squad)."""
+    try:
+        return find_player(players, query)[0]
+    except EngineError:
+        if prefer:
+            pool = players[players["id"].isin(prefer)]
+            try:
+                return find_player(pool, query)[0]
+            except EngineError:
+                pass
+        raise
+
+
+def _load_shadow(mem: AgentMemory) -> Shadow:
+    if not mem.data.get("shadow"):
+        raise click.ClickException("No shadow team yet. Start one with `shadow start`.")
+    return Shadow(mem.data["shadow"])
+
+
+def _saw_model(mem: AgentMemory, gw: int) -> bool:
+    return any(r.get("gw") == gw for r in mem.data.get("recommendations", []))
+
+
+@cli.group()
+@_manager_id_option
+@click.pass_context
+def shadow(ctx: click.Context, manager_id: int) -> None:
+    """Your own team without the model, kept locally, to measure what the model gains.
+
+    Enter your own picks before each deadline, before looking at the model's advice.
+    """
+    ctx.obj["manager_id"] = manager_id
+
+
+@shadow.command("start")
+@click.option("--force", is_flag=True, help="Replace an existing shadow team.")
+@click.pass_context
+def shadow_start(ctx: click.Context, force: bool) -> None:
+    """Copy your account as it stands now; the shadow plays from the next deadline."""
+    mid = ctx.obj["manager_id"]
+    setup = sync_setup(ctx, mid)
+    mem = setup.memory
+    if mem.data.get("shadow") and not force:
+        raise click.ClickException("A shadow team already exists. Use --force to start over.")
+    gw, _ = _next_deadline_gw(ctx)
+    last = gw - 1
+    lineup = lineup_from_picks(FPLClient().get_manager_picks(mid, last))
+    st = setup.state
+    bought = {p: int(st.purchase_prices.get(p, st.selling_prices.get(p, 0))) for p in st.squad}
+    sh = Shadow.start(gw, lineup, bought, st.bank, st.free_transfers)
+    mem.data["shadow"] = sh.data
+    mem.save()
+    console.print(f"Shadow team started from your GW{last} squad; it plays from GW{gw}. "
+                  f"Bank £{st.bank / 10:.1f}m, {st.free_transfers} free transfer(s).")
+    console.print("Before each deadline, and before looking at the model: `shadow transfer`, "
+                  "`shadow lineup`, then `shadow show` to check.")
+
+
+@shadow.command("show")
+@click.pass_context
+def shadow_show(ctx: click.Context) -> None:
+    """The shadow team for the next deadline."""
+    mem = _memory(ctx, ctx.obj["manager_id"])
+    sh, players = _load_shadow(mem), _load_players(ctx)
+    gw, deadline = _next_deadline_gw(ctx)
+    mft = _max_ft(ctx)
+    st = sh.state_before(gw, mft)
+    wk = sh.data["weeks"].get(str(gw))
+    lu = sh.lineup(gw, mft)
+    squad, bank = sh.squad_now(gw, mft)
+    info = players.set_index("id")
+    name = lambda p: f"{info.at[p, 'web_name']} ({info.at[p, 'short_name']})" if p in info.index else str(p)  # noqa: E731
+    t = Table(title=f"Shadow team · GW{gw} (deadline {deadline[:16].replace('T', ' ')} UTC)")
+    for col in ("", "Pos", "Player", "Price"):
+        t.add_column(col)
+    for i, p in enumerate(lu.xi + lu.bench):
+        tag = "C" if p == lu.captain else "V" if p == lu.vice else ""
+        t.add_row("bench" if i >= 11 else "", POS.get(int(info.at[p, "element_type"]), "?"),
+                  name(p) + (f" [bold]({tag})[/]" if tag else ""), f"£{info.at[p, 'now_cost'] / 10:.1f}m")
+    console.print(t)
+    moves = wk["transfers"] if wk else []
+    console.print(f"Transfers this week: {', '.join(f'{name(o)} → {name(i)}' for o, i, *_ in moves) or 'none'}"
+                  f" · free transfers {st['ft']} · hits {sh.hits(gw, mft)} · bank £{bank / 10:.1f}m")
+    if wk and wk.get("saw_model"):
+        console.print("[yellow]Entered after a logged recommendation for this week: "
+                      "it may lean toward the model.[/]")
+    if not wk:
+        console.print("[dim]No entry yet: last week's lineup, no transfers.[/]")
+
+
+@shadow.command("transfer")
+@click.argument("out_player")
+@click.argument("in_player")
+@click.pass_context
+def shadow_transfer(ctx: click.Context, out_player: str, in_player: str) -> None:
+    """Sell OUT_PLAYER and buy IN_PLAYER for the next deadline (today's prices)."""
+    mem = _memory(ctx, ctx.obj["manager_id"])
+    sh, players = _load_shadow(mem), _load_players(ctx)
+    gw, _ = _next_deadline_gw(ctx)
+    mft = _max_ft(ctx)
+    squad, _ = sh.squad_now(gw, mft)
+    out = _shadow_player(players, out_player, squad)
+    inn = _shadow_player(players, in_player)
+    try:
+        bank = sh.transfer(gw, out, inn, dict(zip(players["id"], players["element_type"])),
+                           dict(zip(players["id"], players["team_id"])),
+                           dict(zip(players["id"], players["now_cost"])), mft,
+                           saw_model=_saw_model(mem, gw))
+    except ShadowError as exc:
+        raise click.ClickException(str(exc)) from exc
+    mem.save()
+    names = dict(zip(players["id"], players["web_name"]))
+    console.print(f"GW{gw}: {names[out]} → {names[inn]} · bank £{bank / 10:.1f}m · "
+                  f"hits so far {sh.hits(gw, mft)}")
+
+
+@shadow.command("lineup")
+@click.option("--captain", default=None)
+@click.option("--vice", default=None)
+@click.option("--bench", default=None, help='Four players, GK and then subs in order: "Kinsky,Rogers,Palmer,Calafiori".')
+@click.pass_context
+def shadow_lineup(ctx: click.Context, captain: str | None, vice: str | None, bench: str | None) -> None:
+    """Set the next deadline's captain, vice-captain and bench (the rest start)."""
+    mem = _memory(ctx, ctx.obj["manager_id"])
+    sh, players = _load_shadow(mem), _load_players(ctx)
+    gw, _ = _next_deadline_gw(ctx)
+    mft = _max_ft(ctx)
+    squad, _ = sh.squad_now(gw, mft)
+    pick = lambda q: _shadow_player(players, q.strip(), squad) if q else None  # noqa: E731
+    try:
+        sh.set_lineup(gw, dict(zip(players["id"], players["element_type"])), mft,
+                      captain=pick(captain), vice=pick(vice),
+                      bench=[pick(q) for q in bench.split(",")] if bench else None,
+                      saw_model=_saw_model(mem, gw))
+    except ShadowError as exc:
+        raise click.ClickException(str(exc)) from exc
+    mem.save()
+    ctx.invoke(shadow_show)
+
+
+@shadow.command("undo")
+@click.pass_context
+def shadow_undo(ctx: click.Context) -> None:
+    """Clear the next deadline's shadow entry (no transfers, last week's lineup)."""
+    mem = _memory(ctx, ctx.obj["manager_id"])
+    sh = _load_shadow(mem)
+    gw, _ = _next_deadline_gw(ctx)
+    sh.undo(gw, _max_ft(ctx))
+    mem.save()
+    console.print(f"GW{gw} shadow entry cleared.")
+
+
+@cli.command()
+@_manager_id_option
+@click.pass_context
+def track(ctx: click.Context, manager_id: int) -> None:
+    """What the model gained you: your account vs your shadow team, and vs the mini-league."""
+    setup = sync_setup(ctx, manager_id)
+    mem, fx = setup.memory, setup.fixtures
+    if not mem.data.get("shadow"):
+        raise click.ClickException("No shadow team yet. Start one with `shadow start`.")
+    sh = Shadow(mem.data["shadow"])
+    gw = setup.current_gw
+    finished = gw if fx[fx["event"] == gw]["finished"].fillna(0).astype(bool).all() else gw - 1
+    pos = {int(k): int(v) for k, v in zip(setup.players["id"], setup.players["element_type"])}
+    pts = week_points(setup.history)
+    mft = setup.max_ft
+    lg = setup.league
+    mine = lg.mine.weekly if lg and lg.mine else {}
+
+    rows = []
+    for g in range(sh.start_gw, finished + 1):
+        if g not in mine or g not in pts:
+            continue
+        shadow_pts = sh.points(g, pts[g], pos, mft)
+        wk = sh.data["weeks"].get(str(g)) or {}
+        rows.append((g, mine[g], shadow_pts, bool(wk.get("saw_model")), bool(wk)))
+    if not rows:
+        console.print(f"Shadow team plays from GW{sh.start_gw}; results appear once it has finished.")
+    else:
+        t = Table(title=f"Account (model) vs shadow (you) · GW{rows[0][0]}–{rows[-1][0]}")
+        for col in ("GW", "Account", "Shadow", "Gain", "Running total", ""):
+            t.add_column(col, justify="left" if col == "" else "right")
+        run = 0
+        for g, a, b, saw, entered in rows:
+            run += a - b
+            note = ("[yellow]shadow entered after seeing the model[/]" if saw
+                    else "" if entered else "[dim]no shadow entry: held last week's team[/]")
+            t.add_row(str(g), str(a), str(b), f"{a - b:+d}", f"{run:+d}", note)
+        console.print(t)
+        m, lo, hi = mean_ci([a - b for _, a, b, *_ in rows])
+        ci = f" (95% interval {lo:+.1f} to {hi:+.1f})" if len(rows) > 1 else ""
+        verdict = ("" if len(rows) < 2 else " → the model is ahead" if lo > 0
+                   else " → you are ahead" if hi < 0 else " → not yet clear")
+        console.print(f"Model gain: [bold]{run:+d}[/] over {len(rows)} GW, {m:+.1f} per GW{ci}{verdict}")
+
+    if lg and lg.mine:
+        others = [r.weekly for r in lg.rivals if r.entry != lg.me]
+        res = league_before_after(mine, others, sh.start_gw)
+        b, s = res["before"], res["since"]
+        console.print(f"\n[bold]{lg.name}[/]: your points minus the league average per GW")
+        console.print(f"  Before the model (GW{min(mine)}–{sh.start_gw - 1}): {b[0]:+.1f}")
+        if res["n_since"]:
+            console.print(f"  Since (GW{sh.start_gw}–{max(g for g, _ in res['by_gw'])}): {s[0]:+.1f}")
+        if "change" in res:
+            c = res["change"]
+            console.print(f"  Change: {c[0]:+.1f} per GW (95% interval {c[1]:+.1f} to {c[2]:+.1f})")
+        console.print("[dim]  Rival weeks swing a lot, so this can only show a large effect; "
+                      "the shadow comparison is the one to trust.[/]")
 
 
 # -- api ----------------------------------------------------------------------

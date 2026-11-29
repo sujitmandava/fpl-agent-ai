@@ -436,6 +436,54 @@ result with 95% bootstrap intervals, and logs it to `hypothesis_log.json`
 | ID | Hypothesis | Headline number | Status at GW11 |
 |---|---|---|---|
 | H1 | In hard-to-score fixtures, lower-xPts attackers beat their predicted chance of a return and stars fall short; in easy fixtures stars beat theirs | (fringe − star) in hard fixtures minus the same in easy fixtures; actual ÷ predicted returns | +0.55, interval −0.10 to +1.17: **not yet clear** |
+| H2 | Attackers' real points move with the fixture more than xPts says | slope of actual points on the model's fixture effect (xPts − same player against an average opponent), MID/FWD; 1 = right size | 3.19, interval 1.67 to 4.63: **supported** (first week) |
+
+**H2 in more detail** (GW5–11). The model's xPts is only about 4% fixture:
+a typical fixture moves a player by ±0.13. For GK/DEF that is about right
+(slope 0.56, interval −0.24 to 1.44). For MID/FWD the miss is in easy
+fixtures (predicted 2.77, actual 3.38); hard ones are right (2.56 vs 2.63),
+and it's the same for high- and low-xPts attackers. Team xG follows the
+opponent ratings at about the right size (slope 1.12), so the gap is in
+how attackers' goals, assists and bonus respond, not in the team ratings.
+If it stays supported, scale up attackers' fixture response and re-run the
+backtest.
 
 When a hypothesis is "supported" for several weeks in a row, build it into
 the model and check the backtest. If it's "contradicted", drop it.
+
+---
+
+## 11. Did the model help? (`shadow.py`, `tracking.py`)
+
+Your real account follows the model. To say what that gained, it is
+compared with what you would have done anyway:
+
+```
+python fpl_agent.py shadow -m ID start                # once: copy the account as it stands
+python fpl_agent.py shadow -m ID transfer Hall Gabriel  # before each deadline, before
+python fpl_agent.py shadow -m ID lineup --captain Haaland --bench "Kinsky,Rogers,Palmer,Calafiori"
+python fpl_agent.py shadow -m ID show                 #   looking at the model's advice
+python fpl_agent.py track -m ID                       # after each gameweek
+```
+
+**Shadow team (the main measure).** A local copy of your squad on the day the
+model took over, run from then on with only your own picks. Both teams are
+scored with real points under the same rules: auto-subs, vice-captain,
+free transfers rolling over (up to the season's cap), 4-point hits, selling
+prices, 3 per club. A week you don't enter keeps last week's team.
+`account − shadow` per gameweek is the model's gain, with a 95% interval
+for the weekly average.
+
+Enter shadow picks *before* looking at the model's advice. A week entered
+after a logged `recommend` for that gameweek is flagged, because seeing
+the advice pulls the shadow toward it and hides the gain. Advice seen in
+the web app can't be detected.
+
+**Mini-league before and after (context only).** Your points minus the
+league average per gameweek, before the shadow started vs since. Over
+GW1–11 that difference swung by ±10 points a week, so even 26 weeks after
+the switch it can only detect a change of more than about 7 points a week.
+The shadow difference is much less noisy because the two teams share most
+of their players.
+
+Not handled yet: chips in the shadow team.
