@@ -3,7 +3,8 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { createContext, useContext, useMemo, useState } from "react";
-import { ClipboardList, Trophy, Users, Search, MoreHorizontal, ArrowLeftRight } from "lucide-react";
+import { ClipboardList, Trophy, Users, Search, MoreHorizontal, ArrowLeftRight, UserRound } from "lucide-react";
+import { useAccount } from "./AccountProvider";
 import styles from "./Shell.module.css";
 
 const SECTIONS = [
@@ -25,6 +26,7 @@ export const useTeamStatus = () => useContext(TeamStatus);
 export default function Shell({ teamId, children }: { teamId: number; children: React.ReactNode }) {
   const pathname = usePathname();
   const [missing, setMissing] = useState(false);
+  const account = useAccount();
   const status = useMemo(() => ({ missing, setMissing }), [missing]);
   const base = `/team/${teamId}`;
 
@@ -49,9 +51,17 @@ export default function Shell({ teamId, children }: { teamId: number; children: 
             </li>
           ))}
         </ul>}
-        <Link href="/" className={styles.switch}>
-          <ArrowLeftRight size={16} aria-hidden /> Switch team
-        </Link>
+        <div className={styles.railFoot}>
+          {(account.status === "anon" || account.status === "in") && (
+            <Link href={`/account?next=${encodeURIComponent(base)}`} className={styles.switch}
+                  aria-current={pathname === "/account" ? "page" : undefined}>
+              <UserRound size={16} aria-hidden /> {account.status === "in" ? "Your account" : "Sign in"}
+            </Link>
+          )}
+          <Link href="/" className={styles.switch}>
+            <ArrowLeftRight size={16} aria-hidden /> Switch team
+          </Link>
+        </div>
       </nav>
 
       <main className={styles.main}>{children}</main>

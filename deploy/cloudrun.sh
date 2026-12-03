@@ -4,6 +4,14 @@
 #
 #   GCP_PROJECT=my-project deploy/cloudrun.sh
 #
+# Accounts (optional; README "Accounts" lists the one-off Firestore setup):
+#
+#   FPL_ACCOUNTS=1 FPL_WEB_ORIGIN=https://fpl.example.com \
+#     FPL_PROXY_SECRET=<openssl rand -hex 32> deploy/cloudrun.sh
+#
+# Once on, re-runs keep accounts on with the settings already on the service
+# (pass new values to change them, or FPL_ACCOUNTS=0 to turn accounts off).
+#
 # Stays inside Cloud Run's free tier for a small league: scales to zero, one
 # instance at most, CPU billed only while a request runs.
 set -euo pipefail
@@ -27,22 +35,51 @@ gc artifacts repositories describe cloud-run-source-deploy --location "$REGION" 
   || gc artifacts repositories create cloud-run-source-deploy --location "$REGION" \
        --repository-format docker --description "Cloud Run source deployments"
 
-# Reuse the refresh token already on the service so the scheduler job keeps working.
-TOKEN="$(gc run services describe "$SERVICE" --region "$REGION" --format=json 2>/dev/null \
-  | python3 -c 'import json,sys
+# The service's current env (empty on the first deploy), to reuse what's there.
+CURRENT="$(gc run services describe "$SERVICE" --region "$REGION" --format=json 2>/dev/null || true)"
+current() {
+  printf '%s' "$CURRENT" | python3 -c 'import json,sys
 try:
     env = json.load(sys.stdin)["spec"]["template"]["spec"]["containers"][0].get("env", [])
-    print(next(e["value"] for e in env if e["name"] == "FPL_REFRESH_TOKEN"))
+    print(next(e["value"] for e in env if e["name"] == sys.argv[1]))
 except Exception:
-    pass' || true)"
+    pass' "$1" || true
+}
+
+# Reuse the refresh token already on the service so the scheduler job keeps working.
+TOKEN="$(current FPL_REFRESH_TOKEN)"
 [ -n "$TOKEN" ] || TOKEN="$(openssl rand -hex 32)"
+# `^|^` makes | the separator, so values may contain commas (a list of origins).
+ENV_VARS="^|^FPL_BACKGROUND_REFRESH=0|FPL_REFRESH_TOKEN=$TOKEN"
+
+# Accounts: on if asked, or if already on (so a plain re-run never drops them).
+ACCOUNTS="${FPL_ACCOUNTS:-}"
+[ -n "$ACCOUNTS" ] || { [ -n "$(current FPL_ACCOUNT_STORE)" ] && ACCOUNTS=1 || ACCOUNTS=0; }
+if [ "$ACCOUNTS" = "1" ]; then
+  ORIGIN="${FPL_WEB_ORIGIN:-$(current FPL_WEB_ORIGIN)}"
+  PROXY_SECRET="${FPL_PROXY_SECRET:-$(current FPL_PROXY_SECRET)}"
+  [ -n "$ORIGIN" ] || { echo "Accounts need FPL_WEB_ORIGIN (the web app's https:// origin)." >&2; exit 1; }
+  if [ "${#PROXY_SECRET}" -lt 32 ]; then
+    echo "Accounts need FPL_PROXY_SECRET (32+ characters, e.g. openssl rand -hex 32)," >&2
+    echo "set to the same value as the web Worker's secret (wrangler secret put FPL_PROXY_SECRET)." >&2
+    exit 1
+  fi
+  case "$ORIGIN$PROXY_SECRET" in *"|"*) echo "FPL_WEB_ORIGIN and FPL_PROXY_SECRET can't contain '|'." >&2; exit 1;; esac
+  echo "→ Accounts on (Firestore); allowed web origin: $ORIGIN"
+  gc services enable firestore.googleapis.com
+  ENV_VARS="$ENV_VARS|FPL_ENV=production|FPL_ACCOUNT_STORE=firestore|FPL_WEB_ORIGIN=$ORIGIN|FPL_PROXY_SECRET=$PROXY_SECRET"
+  for v in FPL_FIRESTORE_PROJECT FPL_FIRESTORE_DATABASE FPL_FIRESTORE_PREFIX FPL_SESSION_DAYS; do
+    val="${!v:-$(current "$v")}"
+    [ -z "$val" ] || ENV_VARS="$ENV_VARS|$v=$val"
+  done
+fi
 
 echo "→ Building and deploying $SERVICE to $REGION"
 gc run deploy "$SERVICE" --source . --region "$REGION" \
   --allow-unauthenticated \
   --cpu 1 --memory 512Mi \
   --min-instances 0 --max-instances 1 --concurrency 20 --timeout 300 \
-  --set-env-vars "FPL_BACKGROUND_REFRESH=0,FPL_REFRESH_TOKEN=$TOKEN"
+  --set-env-vars "$ENV_VARS"
 
 URL="$(gc run services describe "$SERVICE" --region "$REGION" --format='value(status.url)')"
 

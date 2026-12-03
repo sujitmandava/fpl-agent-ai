@@ -93,8 +93,9 @@
     box-shadow: var(--shadow-panel);
   }
 
+  .railFoot { margin-top: auto; display: grid; gap: 2px; }
+
   .switch {
-    margin-top: auto;
     display: flex;
     align-items: center;
     gap: 8px;

@@ -13,10 +13,11 @@ import TeamForm from "./TeamForm";
 import { useTeamStatus } from "./Shell";
 import PlayerSheet from "./PlayerSheet";
 import OptionsSheet from "./OptionsSheet";
+import ChipPins from "./ChipPins";
 import styles from "./PlanView.module.css";
 
 export default function PlanView({ teamId }: { teamId: number }) {
-  const { plan, error, loading, settings, update, refresh } = usePlan(teamId);
+  const { plan, error, loading, settings, update, refresh, account } = usePlan(teamId);
   const { setMissing } = useTeamStatus();
   const missing = !plan && error?.status === 404;
   useEffect(() => setMissing(missing), [missing, setMissing]);
@@ -143,6 +144,7 @@ export default function PlanView({ teamId }: { teamId: number }) {
         <section className={styles.section} aria-labelledby="chips">
           <h2 id="chips">Chip plan</h2>
           <ul className={styles.list}>{plan.chip_advice.map((a) => <li key={a}>{a}</li>)}</ul>
+          <ChipPins plan={plan} pins={settings.chipPins} onChange={(chipPins) => update({ chipPins })} />
         </section>
 
         <section className={styles.section} aria-labelledby="by-gw">
@@ -198,8 +200,10 @@ export default function PlanView({ teamId }: { teamId: number }) {
       />
       <OptionsSheet
         open={optionsOpen}
+        teamId={teamId}
         settings={settings}
         chips={plan.chips}
+        account={account}
         publicFreeTransfers={plan.budget.free_transfers_source === "public" ? plan.budget.free_transfers : null}
         publicBank={plan.budget.bank_source === "public" ? plan.budget.bank : null}
         onChange={update}

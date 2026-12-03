@@ -19,7 +19,7 @@ const CHIP_NAMES: Record<string, string> = {
 const chipName = (c: string) => CHIP_NAMES[c] ?? c;
 
 export default function LeagueView({ teamId }: { teamId: number }) {
-  const { plan, error, loading, settings, update, refresh } = usePlan(teamId);
+  const { plan, error, loading, settings, update, refresh, account } = usePlan(teamId);
   const { setMissing } = useTeamStatus();
   const missing = !plan && error?.status === 404;
   useEffect(() => setMissing(missing), [missing, setMissing]);
@@ -102,6 +102,8 @@ export default function LeagueView({ teamId }: { teamId: number }) {
 
       <OptionsSheet
         open={optionsOpen}
+        teamId={teamId}
+        account={account}
         settings={settings}
         chips={plan.chips}
         publicFreeTransfers={plan.budget.free_transfers_source === "public" ? plan.budget.free_transfers : null}

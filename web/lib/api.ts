@@ -31,6 +31,10 @@ export function planQuery(s: TeamSettings, fresh = false): string {
   if (s.bank !== null) q.set("bank", String(s.bank));
   if (s.league) q.set("league", String(s.league));
   if (s.rival) q.set("rival", String(s.rival));
+  const pins = Object.entries(s.chipPins ?? {})
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([chip, gw]) => `${chip}:${gw}`);
+  if (pins.length) q.set("pins", pins.join(","));
   if (fresh) q.set("fresh", "true");
   return q.toString();
 }

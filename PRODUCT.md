@@ -70,10 +70,11 @@ Two things set it apart, both decided by the owner:
 - **Public data only, no login.** Everything comes from FPL's public API. It
   can't see transfers already made for the next deadline; users can enter their
   free transfers and bank by hand, and these expire after the deadline.
-- **No accounts.** A team's saved settings (locked/banned players, notes,
-  overrides) are tied to the team ID. On a shared server anyone with the ID can
-  see and change them. The hosted version is expected to keep them in the
-  visitor's browser instead (not yet built).
+- **Accounts are optional.** Signed out, a team's settings (options,
+  locked/banned players, league and rival, chip pins) stay in the visitor's
+  browser. Signing in (email and password; added 2026-12-03) saves them per
+  team to the account so they follow the user between devices. The planner
+  never requires it, and an account is never an FPL login.
 - **Shared data, per-user solve.** Player and fixture data and the xPts forecast
   are the same for everyone; only the optimisation depends on the user's squad.
   A full data refresh fetches every player's match history (hundreds of API

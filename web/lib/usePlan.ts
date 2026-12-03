@@ -8,7 +8,7 @@ import type { Plan } from "./types";
 /** The team's plan for its saved settings; re-fetches when they change. The API
  *  caches finished plans, so switching between sections doesn't re-solve. */
 export function usePlan(teamId: number) {
-  const { settings, update, ready } = useTeamSettings(teamId);
+  const { settings, update, ready, account } = useTeamSettings(teamId);
   const [plan, setPlan] = useState<Plan | null>(null);
   const [error, setError] = useState<ApiError | null>(null);
   const [loading, setLoading] = useState(true);
@@ -35,5 +35,5 @@ export function usePlan(teamId: number) {
   }, [teamId, settings, ready, fresh]);
 
   const refresh = useCallback(() => setFresh((n) => n + 1), []);
-  return { plan, error, loading, settings, update, refresh };
+  return { plan, error, loading, settings, update, refresh, account };
 }

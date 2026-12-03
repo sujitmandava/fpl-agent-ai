@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import { Archivo, Permanent_Marker } from "next/font/google";
+import AccountProvider from "@/components/AccountProvider";
 import "./globals.css";
 
 // Workhorse grotesque with a width axis: condensed for figures and names, normal for UI.
@@ -33,7 +34,9 @@ export const viewport: Viewport = {
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   return (
     <html lang="en-GB">
-      <body className={`${archivo.variable} ${marker.variable}`}>{children}</body>
+      <body className={`${archivo.variable} ${marker.variable}`}>
+        <AccountProvider>{children}</AccountProvider>
+      </body>
     </html>
   );
 }

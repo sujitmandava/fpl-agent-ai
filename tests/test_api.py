@@ -172,3 +172,37 @@ def test_cold_start_with_fpl_down_is_503(client, monkeypatch):
     api._setups.clear()
     r = client.get("/api/team/8/plan")
     assert r.status_code == 503 and "Couldn't reach FPL" in r.json()["detail"]
+
+
+def test_pins_reach_the_engine_and_bad_pins_are_rejected(client, monkeypatch):
+    seen = {}
+    monkeypatch.setattr(api, "_setup", lambda team, league, fresh: object())
+
+    def fake_plan(setup, opts, record):
+        seen["pins"] = opts.chip_pins
+        raise EngineError("stop here")
+    monkeypatch.setattr(api.engine, "plan_from_setup", fake_plan)
+    client.get("/api/team/5/plan?pins=bboost:24,3xc:30")
+    assert seen["pins"] == {"bboost": 24, "3xc": 30}
+    for bad in ("bboost:24,3xc:24", "bboost:40", "tc:20", "bboost"):
+        r = client.get(f"/api/team/5/plan?pins={bad}")
+        assert r.status_code == 422 and isinstance(r.json()["detail"], str)
+
+
+def test_anonymous_plan_works_with_accounts_on(monkeypatch):
+    """Turning accounts on changes nothing for anonymous plans: no cookie, CSRF or proxy secret."""
+    from fpl_agent.accounts import routes
+    from fpl_agent.accounts.config import load_config
+    from fpl_agent.accounts.store import SQLiteAccountStore
+    routes.configure(load_config({"FPL_ENV": "development", "FPL_ACCOUNT_STORE": "sqlite",
+                                  "FPL_PROXY_SECRET": "s" * 40}), SQLiteAccountStore(":memory:"))
+    try:
+        monkeypatch.setattr(api, "_setup", lambda team, league, fresh: object())
+        monkeypatch.setattr(api.engine, "plan_from_setup", lambda setup, opts, record: "plan")
+        monkeypatch.setattr(api, "plan_payload", lambda plan, rival: {"ok": True})
+        api._plans.clear()
+        r = TestClient(api.app).get("/api/team/5/plan?horizon=3")
+        assert r.status_code == 200 and r.json() == {"ok": True}
+        assert "set-cookie" not in r.headers
+    finally:
+        routes.configure()

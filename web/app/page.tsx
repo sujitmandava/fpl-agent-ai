@@ -1,3 +1,4 @@
+import AccountLink from "@/components/AccountLink";
 import TeamForm from "@/components/TeamForm";
 import SampleBoard from "@/components/SampleBoard";
 import { fetchModelCheck } from "@/lib/api";
@@ -12,7 +13,9 @@ export default async function Landing() {
     <div className={styles.page}>
       <header className={styles.bar}>
         <span className={styles.brand}>FPL Agent</span>
-        <span className={styles.barNote}>Free · no login</span>
+        <span className={styles.barNote}>
+          Free · no login needed <AccountLink className={styles.barLink} />
+        </span>
       </header>
 
       <section className={styles.hero}>

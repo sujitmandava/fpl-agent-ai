@@ -9,3 +9,7 @@ click==8.3.1
 rich==14.3.3
 fastapi==0.165.0
 uvicorn[standard]==0.54.0
+# Accounts (optional; see README "Accounts"): argon2id password hashing, and
+# the Firestore client for the production account store.
+argon2-cffi==25.1.0
+google-cloud-firestore==2.34.1

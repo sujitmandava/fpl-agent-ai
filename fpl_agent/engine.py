@@ -46,8 +46,10 @@ from fpl_agent.planner.chips import (
     chip_outlook,
     chip_values,
     fixture_calendar,
-    schedule_chips,
+    pin_costs,
+    schedule_with_pins,
     single_week,
+    validate_pins,
     wildcard_gain,
 )
 from fpl_agent.planner.recommend import Recommendation
@@ -269,6 +271,17 @@ class PlanOptions:
     # Locked/banned player ids for this request; None = use the team's memory.
     locked: frozenset[int] | None = None
     banned: frozenset[int] | None = None
+    # Chips the user has committed to a week: {"bboost": 24}. Kept in the chip
+    # plan as long as they're valid; invalid or stale ones are reported and ignored.
+    chip_pins: dict[str, int] = field(default_factory=dict)
+
+
+@dataclass
+class PinReport:
+    """How the user's chip pins fared in this plan."""
+    pinned: dict[str, int] = field(default_factory=dict)     # pins that stand
+    costs: list[dict] = field(default_factory=list)          # see chips.pin_costs
+    ignored: list[dict] = field(default_factory=list)        # see chips.validate_pins
 
 
 @dataclass
@@ -283,6 +296,7 @@ class Plan:
     result: OptimizationResult
     baseline: OptimizationResult
     chip_plan: list[ChipPick] = field(default_factory=list)
+    pins: PinReport = field(default_factory=PinReport)
 
 
 def plan_from_setup(setup: Setup, opts: PlanOptions, record: bool = True) -> Plan:
@@ -331,7 +345,7 @@ def plan_from_setup(setup: Setup, opts: PlanOptions, record: bool = True) -> Pla
         result = optimize(team_state, forecast, setup.players,
                           horizon=1 if opts.free_hit else None,
                           unlimited_transfers=chip_mode, **common)
-        values, picks = _chip_plan(setup, opts, team_state, common)
+        values, picks, pins = _chip_plan(setup, opts, team_state, common)
     except OptimizationError as exc:
         raise EngineError(f"Optimiser failed: {exc}") from exc
 
@@ -341,27 +355,35 @@ def plan_from_setup(setup: Setup, opts: PlanOptions, record: bool = True) -> Pla
     gws = values.weeks if values else list(range(setup.planning_gw, setup.planning_gw + opts.horizon))
     advice = chip_outlook(picks, values, setup.chips,
                           fixture_calendar(setup.fixtures, setup.teams, gws), names=names)
+    advice += [f"Pin ignored: {p['label']} in GW{p['gw']}. {p['reason']}" for p in pins.ignored]
+    advice += [f"Pin cost: {c['label']} in GW{c['pinned_gw']} gives up {c['cost']:.1f} EP against "
+               + (f"GW{c['best_gw']}." if c["best_gw"] is not None else "holding it.")
+               for c in pins.costs if c["cost"] > 0]
 
     if record:
         memory.record_recommendation(setup.planning_gw, rec, names, advice)
         memory.save()
     return Plan(rec, setup, team_state, forecast, advice,
-                {"free_transfers": ft_src, "bank": bank_src}, model.ratings, result, baseline, picks)
+                {"free_transfers": ft_src, "bank": bank_src}, model.ratings, result, baseline, picks,
+                pins)
 
 
 def _chip_plan(setup: Setup, opts: PlanOptions, team_state: TeamState,
-               common: dict) -> tuple[ChipValues | None, list[ChipPick]]:
+               common: dict) -> tuple[ChipValues | None, list[ChipPick], PinReport]:
     """Value the open chips week by week up to their expiry and schedule them.
 
     Looks past the user's horizon: a chip that expires after GW19 has to be
-    planned against every week left before then.
+    planned against every week left before then. The chip switched on this
+    week and the user's valid pins are fixed; everything else is free.
     """
     # Chip timing compares expected points; the chase preference would skew it.
     common = {**common, "chase": 0.0}
+    first = setup.planning_gw
+    this_week = {"wildcard": first} if opts.wildcard else {"freehit": first} if opts.free_hit else {}
+    pinned, ignored = validate_pins(opts.chip_pins or {}, setup.chips, first, this_week)
     open_chips = [c for c in setup.chips if c.get("status") == "available"]
     if not open_chips:
-        return None, []
-    first = setup.planning_gw
+        return None, [], PinReport(pinned, [], ignored)
     last = max(c["window"][1] for c in open_chips)
     chip_end = min(last, first + LOOKAHEAD_CAP - 1, 38)
     weeks = list(range(first, chip_end + 1))
@@ -388,8 +410,9 @@ def _chip_plan(setup: Setup, opts: PlanOptions, team_state: TeamState,
                               unlimited_transfers=True, **FREE_HIT_SETTINGS) for g in weeks}
                  if setup.chip_available("freehit") else None)
     values = chip_values(base, forecast, wildcards, free_hits)
-    fixed = {"wildcard": first} if opts.wildcard else {"freehit": first} if opts.free_hit else {}
-    return values, schedule_chips(values, setup.chips, fixed)
+    fixed = {**pinned, **this_week}
+    return (values, schedule_with_pins(values, setup.chips, fixed, pinned),
+            PinReport(pinned, pin_costs(values, setup.chips, fixed, pinned), ignored))
 
 
 def build_plan(db: str, memory_file: str | Path, manager_id: int, opts: PlanOptions) -> Plan:

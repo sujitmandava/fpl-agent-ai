@@ -167,6 +167,7 @@ class ChipPick:
     expires: int            # last GW of its window
     on_wildcard_squad: bool = False
     wildcard_gw: int | None = None   # set when valued on the squad rebuilt that week
+    pinned: bool = False             # the user committed this chip to this week
 
 
 def schedule_chips(values: ChipValues, chips: list[dict],
@@ -225,6 +226,104 @@ def schedule_chips(values: ChipValues, chips: list[dict],
     return sorted(best[1], key=lambda p: (p.gw is HOLD, p.gw or 0))
 
 
+# -- Pins: chips the user has committed to a week -------------------------------
+
+def validate_pins(pins: dict[str, int], chips: list[dict], first_gw: int,
+                  this_week: dict[str, int] | None = None) -> tuple[dict[str, int], list[dict]]:
+    """Split the user's chip pins into ones that can stand and ones that can't.
+
+    A pin stands when its chip is available now, its week is still to come and
+    inside the chip's window, and no other chip (pinned earlier in
+    ``CHIP_ORDER`` or switched on this week) already has that week. Returns
+    ``(valid, ignored)``; each ignored pin carries a reason, so a pin that went
+    stale (the chip was played, the week passed) never blocks the plan.
+    """
+    this_week = this_week or {}
+    taken = {gw: name for name, gw in this_week.items()}
+    valid: dict[str, int] = {}
+    ignored: list[dict] = []
+    order = sorted(pins, key=lambda n: CHIP_ORDER.index(n) if n in CHIP_ORDER else 9)
+    for name in order:
+        gw = int(pins[name])
+        instances = [c for c in chips if c["name"] == name]
+        open_ = next((c for c in instances if c.get("status") == "available"), None)
+        label = (open_ or (instances[0] if instances else {})).get("label", name)
+
+        def skip(reason: str) -> None:
+            ignored.append({"name": name, "label": label, "gw": gw, "reason": reason})
+
+        if name not in CHIP_ORDER:
+            skip("Not a chip this planner knows.")
+        elif name in this_week:
+            skip(f"You've switched {label} on for this week.")
+        elif open_ is None:
+            upcoming = [c for c in instances if c.get("status") == "upcoming"]
+            if upcoming:
+                skip(f"{label} isn't available until GW{min(c['window'][0] for c in upcoming)}.")
+            else:
+                skip(f"No {label} left to play in this window.")
+        elif gw < first_gw:
+            skip(f"GW{gw} has passed.")
+        elif not open_["window"][0] <= gw <= open_["window"][1]:
+            lo, hi = max(open_["window"][0], first_gw), open_["window"][1]
+            skip(f"{label} has to be played between GW{lo} and GW{hi}.")
+        elif gw in taken:
+            skip(f"GW{gw} already has a chip; only one chip can be played per gameweek.")
+        else:
+            valid[name] = gw
+            taken[gw] = name
+    return valid, ignored
+
+
+def schedule_with_pins(values: ChipValues, chips: list[dict], fixed: dict[str, int],
+                       pins: dict[str, int]) -> list[ChipPick]:
+    """``schedule_chips`` with *fixed* (this week's chip plus the valid *pins*).
+
+    A pin past the lookahead is scheduled as a hold (valued at an average
+    week, since there's no forecast that far) and reported at its pinned week.
+    """
+    if not values.weeks:
+        return []
+    last = values.weeks[-1]
+    picks = schedule_chips(values, chips, {n: (HOLD if g > last else g) for n, g in fixed.items()})
+    for p in picks:
+        if p.name in pins:
+            p.pinned = True
+            p.gw = pins[p.name]
+    return sorted(picks, key=lambda p: (p.gw is HOLD, p.gw or 0))
+
+
+def pin_costs(values: ChipValues, chips: list[dict], fixed: dict[str, int],
+              pins: dict[str, int]) -> list[dict]:
+    """What each pin costs: the best plan with that pin released, against the plan as pinned.
+
+    For each pinned chip: its pinned week and value, the week the planner would
+    pick without the pin (None = hold past the forecast) and that value, and
+    ``cost``, the EP the whole chip plan gives up by keeping the pin (other
+    chips may move too when it's released).
+    """
+    if not pins or not values.weeks:
+        return []
+    pinned = schedule_with_pins(values, chips, fixed, pins)
+    total = sum(p.gain for p in pinned)
+    out = []
+    for name, gw in pins.items():
+        free_pins = {n: g for n, g in pins.items() if n != name}
+        free_fixed = {n: g for n, g in fixed.items() if n != name}
+        alt = schedule_with_pins(values, chips, free_fixed, free_pins)
+        mine = next((p for p in pinned if p.name == name), None)
+        best = next((p for p in alt if p.name == name), None)
+        if mine is None or best is None:
+            continue
+        out.append({
+            "name": name, "label": mine.label, "pinned_gw": gw, "pinned_gain": mine.gain,
+            "beyond_forecast": gw > values.weeks[-1],
+            "best_gw": best.gw, "best_gain": best.gain,
+            "cost": round(max(0.0, sum(p.gain for p in alt) - total), 1),
+        })
+    return out
+
+
 def chip_outlook(
     picks: list[ChipPick],
     values: ChipValues | None,
@@ -271,6 +370,10 @@ def chip_outlook(
     lines.append(header)
 
     for p in picks:
+        if p.pinned and p.gw is not HOLD and p.gw > weeks[-1]:
+            lines.append(f"GW{p.gw} {p.label}: pinned. That's past the forecast; an average week "
+                         f"is worth ~{p.gain:.1f} EP.")
+            continue
         if p.gw is HOLD:
             lines.append(f"Hold {p.label}: no week up to GW{weeks[-1]} beats an average week "
                          f"(~{p.gain:.1f} EP); use it by GW{p.expires}.")
@@ -290,7 +393,7 @@ def chip_outlook(
             why += f"; double gameweek for {', '.join(cal['doubles'])}"
         if cal.get("blanks") and p.name == "freehit":
             why += f"; blank for {', '.join(cal['blanks'])}"
-        lines.append(f"GW{p.gw} {p.label}: {why}.")
+        lines.append(f"GW{p.gw} {p.label}: {why}" + (" (pinned)." if p.pinned else "."))
 
     now = next((p for p in played if p.gw == weeks[0]), None)
     lines.append(f"This week: play {now.label}." if now else

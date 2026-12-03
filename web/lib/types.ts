@@ -102,6 +102,20 @@ export interface Chip {
   event: number | null;
 }
 
+export interface PinCost {
+  name: string;
+  label: string;
+  pinned_gw: number;
+  pinned_gain: number | null;
+  /** Pinned past the forecast: valued as an average week. */
+  beyond_forecast: boolean;
+  /** Where the planner would put it without the pin; null = hold past the forecast. */
+  best_gw: number | null;
+  best_gain: number | null;
+  /** EP the whole chip plan gives up by keeping this pin. */
+  cost: number | null;
+}
+
 export interface Plan {
   team: { id: number; name: string | null; overall_rank: number | null; overall_points: number | null };
   gameweek: { planning: number; next: number; deadline: string | null; horizon: number[] };
@@ -114,7 +128,13 @@ export interface Plan {
   lineup: { xi: number[]; bench: number[]; formation: string };
   chip_advice: string[];
   /** Chips scheduled to distinct weeks before they expire; gw null = hold past the forecast. */
-  chip_plan: { name: string; label: string; gw: number | null; gain: number | null; expires: number; on_wildcard_squad: boolean }[];
+  chip_plan: { name: string; label: string; gw: number | null; gain: number | null; expires: number; on_wildcard_squad: boolean; pinned?: boolean }[];
+  /** The user's chip pins: which stand, what each costs, and which were ignored and why. */
+  chip_pins?: {
+    pinned: Record<string, number>;
+    costs: PinCost[];
+    ignored: { name: string; label: string; gw: number; reason: string }[];
+  };
   plan_by_gw: { gw: number; captain: number | null; xi_points: number | null; bench_points: number | null }[];
   players: Record<string, PlayerCard>;
   league: League | null;

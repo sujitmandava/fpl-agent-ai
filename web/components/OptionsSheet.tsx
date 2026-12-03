@@ -1,24 +1,30 @@
 "use client";
 
+import Link from "next/link";
+import { useState } from "react";
 import { ChevronDown, RefreshCw } from "lucide-react";
 import type { Chip } from "@/lib/types";
-import { DEFAULT_SETTINGS, type TeamSettings } from "@/lib/settings";
+import { DEFAULT_SETTINGS, type SettingsAccount, type TeamSettings } from "@/lib/settings";
+import { ApiError } from "@/lib/api";
+import { useAccount } from "./AccountProvider";
 import Sheet from "./Sheet";
 import styles from "./OptionsSheet.module.css";
 
 interface Props {
   open: boolean;
+  teamId: number;
   settings: TeamSettings;
   chips: Chip[];
   publicFreeTransfers: number | null;
   publicBank: number | null;
+  account: SettingsAccount;
   onChange: (patch: Partial<TeamSettings>) => void;
   onRefresh: () => void;
   onClose: () => void;
 }
 
 export default function OptionsSheet({
-  open, settings: s, chips, publicFreeTransfers, publicBank, onChange, onRefresh, onClose,
+  open, teamId, settings: s, chips, publicFreeTransfers, publicBank, account, onChange, onRefresh, onClose,
 }: Props) {
   const available = (name: string) => chips.some((c) => c.name === name && c.status === "available");
   const chipChoices = [
@@ -96,6 +102,8 @@ export default function OptionsSheet({
                  min={-0.05} max={0.05} step={0.005} value={s.chase} onChange={(v) => onChange({ chase: v })} />
         </details>
 
+        <AccountField teamId={teamId} account={account} />
+
         <div className={styles.footer}>
           <button type="button" className={styles.secondary} onClick={onRefresh}>
             <RefreshCw size={16} aria-hidden /> Refresh from FPL
@@ -103,13 +111,71 @@ export default function OptionsSheet({
           <button
             type="button"
             className={styles.link}
-            onClick={() => onChange({ ...DEFAULT_SETTINGS, locked: s.locked, banned: s.banned, league: s.league, rival: s.rival })}
+            onClick={() => onChange({ ...DEFAULT_SETTINGS, locked: s.locked, banned: s.banned, league: s.league, rival: s.rival, chipPins: s.chipPins })}
           >
             Reset options
           </button>
         </div>
       </form>
     </Sheet>
+  );
+}
+
+/** Where these settings are kept: this browser, or the signed-in account. */
+function AccountField({ teamId, account }: { teamId: number; account: SettingsAccount }) {
+  const { user } = useAccount();
+  const [error, setError] = useState<string | null>(null);
+  if (account.status === "off" || account.status === "loading") return null;
+
+  const run = (fn: () => Promise<void>) => async () => {
+    setError(null);
+    try {
+      await fn();
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : "Couldn't reach your account. Try again.");
+    }
+  };
+
+  let body: React.ReactNode;
+  if (account.status === "anon" || !user) {
+    body = (
+      <>
+        <p className={styles.help}>These settings are saved in this browser only.</p>
+        <Link href={`/account?next=/team/${teamId}`} className={styles.secondary}>
+          Sign in to keep them on every device
+        </Link>
+      </>
+    );
+  } else if (!account.linked) {
+    body = (
+      <>
+        <p className={styles.help}>Signed in as {user.email}. These settings are only in this browser so far.</p>
+        <button type="button" className={styles.secondary} onClick={run(account.link)}
+                disabled={account.sync === "saving"}>
+          Save to my account
+        </button>
+      </>
+    );
+  } else {
+    const state = { idle: "Saved to your account.", saving: "Saving…", saved: "Saved to your account.",
+                    error: "Couldn't save the last change to your account. It's kept in this browser." }[account.sync];
+    body = (
+      <>
+        <p className={account.sync === "error" ? styles.warn : styles.help} aria-live="polite">
+          {state} Changes here follow you to any device you sign in on ({user.email}).
+        </p>
+        <button type="button" className={styles.link} onClick={run(account.unlink)}>
+          Stop saving this team to my account
+        </button>
+      </>
+    );
+  }
+  return (
+    <fieldset className={styles.field}>
+      <legend>Your settings</legend>
+      {body}
+      {error && <p className={styles.warn} role="alert">{error}</p>}
+    </fieldset>
   );
 }
 

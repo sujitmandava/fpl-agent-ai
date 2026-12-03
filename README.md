@@ -14,6 +14,7 @@ fpl_agent/
 ├── league.py         # mini-league standings, rivals' squads/chips, effective ownership, head-to-head
 ├── memory.py         # persistent memory of your team, transfers, chips, preferences
 ├── api.py            # JSON API for the web app (FastAPI)
+├── accounts/         # optional sign-in and per-team settings on the server
 └── cli/              # Click-based command-line interface with Rich output
 ```
 
@@ -52,8 +53,98 @@ More aren't built yet; the terminal covers most of them meanwhile.
 
 | Endpoint | Returns |
 |---|---|
-| `GET /api/team/{id}/plan` | The full plan as JSON. Query: `horizon`, `chip` (`none`/`wildcard`/`freehit`), `free_transfers`, `bank`, `ft_value`, `bench_weight`, `consistency`, `league`, `rival`, `locked`, `banned` (comma-separated ids), `fresh` |
+| `GET /api/team/{id}/plan` | The full plan as JSON. Query: `horizon`, `chip` (`none`/`wildcard`/`freehit`), `free_transfers`, `bank`, `ft_value`, `bench_weight`, `consistency`, `league`, `rival`, `locked`, `banned` (comma-separated ids), `pins` (chips committed to a week, e.g. `bboost:24,3xc:30`), `fresh` |
 | `GET /api/model-check` | Backtest summary against the points-per-game baseline |
+| `/api/auth/*`, `/api/account/*` | Optional accounts (see [Accounts](#accounts)) |
+
+**Chip pins.** `pins` fixes a chip to a gameweek so a committed chip plan stays
+put when the plan is redone; the other chips are scheduled around it. A pin is
+used only if the chip is available now, the week hasn't passed, it's inside the
+chip's window and no other chip has that week (the chip switched on this week
+wins). Pins that fail are listed in `chip_pins.ignored` with the reason instead
+of breaking the plan. For each pin that stands, `chip_pins.costs` gives the
+week the planner would pick without it (`best_gw`, `null` = hold), that week's
+value, and `cost`: the EP the whole chip plan gives up by keeping the pin.
+
+### Accounts
+
+Optional. With accounts off (the default) nothing changes: settings stay in the
+visitor's browser. With them on, people can sign up with an email and password,
+save each team's settings (everything in Options, locked and banned players,
+league and rival, chip pins) to their account, and get them on any device.
+Anonymous use keeps working exactly as before.
+
+Try it locally:
+
+```bash
+FPL_ACCOUNT_STORE=sqlite python fpl_agent.py api   # accounts in ./accounts.db
+cd web && pnpm dev                                 # then "Sign in" on the landing page
+```
+
+**How it's built** (`fpl_agent/accounts/`):
+
+- *Passwords*, hashed with argon2id (argon2-cffi, RFC 9106 parameters), never
+  logged or returned. No email is sent, so there's no reset link yet: users
+  should keep the password in a password manager. Unknown emails and wrong
+  passwords get the same message and take the same time.
+- *Sessions*: a random 256-bit token in an `HttpOnly`, `SameSite=Lax` cookie
+  scoped to `/api` (`Secure` and `__Secure-` prefixed in production). Only its
+  SHA-256 is stored, with a 30-day absolute expiry. Sign-out deletes it on the
+  server; "Sign out on every device" and a password change revoke the others.
+- *CSRF*: every change must come from an allowed origin (`Origin`, else
+  `Referer`) and send the double-submit token from `GET /api/auth/session` in
+  `X-CSRF-Token`. The web app keeps the token in memory, never in storage.
+- *Proxy only*: the browser only ever talks to the web app's origin. Its `/api`
+  route forwards account requests with `X-Proxy-Secret`; the API refuses
+  account requests without it, and trusts the forwarded client IP only with it.
+- *Rate limits*: sign-in 20 per 10 minutes per IP, 5 wrong passwords lock that
+  email for 15 minutes, sign-up 5 per hour per IP, password change and account
+  deletion 5 per 15 minutes per account.
+- *Access control*: settings are keyed by (account, FPL team id). Two accounts
+  can both save the same FPL team; each gets its own copy, so linking a team
+  can't overwrite anyone else's settings. Up to 10 teams per account. Every
+  field is validated and bounded (`accounts/models.py`).
+
+**Storage.** `FPL_ACCOUNT_STORE=firestore` in production, `sqlite` for
+development and tests. Cloud Run's disk is wiped on every restart, so SQLite
+there would lose every account; the config refuses it in production. Firestore
+fits the deploy: serverless like the API (nothing to keep warm when it scales
+to zero), a free daily quota far above a small league's use, and Cloud Run
+reaches it with its own service account, so there's no database password.
+
+**Production setup** (once; nothing here is provisioned automatically):
+
+1. Create a Firestore database in Native mode in the API's project:
+   `gcloud firestore databases create --location=<region>`.
+2. Let the Cloud Run service account use it:
+   `gcloud projects add-iam-policy-binding <project> --member=serviceAccount:<run-sa> --role=roles/datastore.user`.
+3. Optional: a TTL policy so expired sessions are deleted:
+   `gcloud firestore fields ttls update expires --collection-group=fpl_sessions --enable-ttl`.
+4. Generate a proxy secret (`openssl rand -hex 32`) and set it on both sides:
+   - web: `cd web && pnpm exec wrangler secret put FPL_PROXY_SECRET`
+   - API: `FPL_ACCOUNTS=1 FPL_WEB_ORIGIN=https://<your web origin> FPL_PROXY_SECRET=<secret> deploy/cloudrun.sh`
+     (re-runs keep the secret already on the service).
+
+| Variable | Where | Description |
+|---|---|---|
+| `FPL_ACCOUNT_STORE` | API | `firestore`, `sqlite`, or unset/`off` (accounts off) |
+| `FPL_ACCOUNT_DB` | API | SQLite file for the `sqlite` store (default `accounts.db`) |
+| `FPL_FIRESTORE_PROJECT`, `FPL_FIRESTORE_DATABASE`, `FPL_FIRESTORE_PREFIX` | API | Optional: project (default: the service's), database (default `(default)`), collection prefix (default `fpl_`) |
+| `FPL_WEB_ORIGIN` | API | Comma-separated `https://` origins allowed to make account changes. Required in production |
+| `FPL_PROXY_SECRET` | API and web (Worker secret) | Shared secret, 32+ characters. Required in production |
+| `FPL_SESSION_DAYS` | API | Session lifetime, 1–90 days (default 30) |
+| `FPL_ENV` | API | `production` or `development`. Unset, any Cloud Run service counts as production |
+
+In production the API won't start if accounts are on and a required setting is
+missing or unsafe (no origin, a short secret, SQLite).
+
+**Remaining risks**, accepted for a small-league app: rate-limit counters live
+in memory, so a restart resets them (the API is one instance, so they're
+otherwise global); the email lockout can be used to lock someone out for 15
+minutes; sign-up can reveal that an email is registered (no email
+verification); there's no password reset or breached-password check; a team id
+proves nothing about who owns that FPL team (settings are private to the
+account, so this only matters to the account holder).
 
 ### Deploying the API
 
@@ -214,6 +305,7 @@ Tests cover:
 | `FPL_MEMORY_DIR` | Folder for per-team memory files (default `memory/`) |
 | `FPL_LEAGUE_ID` | Mini-league to track (default: your first private classic league) |
 | `FPL_FREE_TRANSFERS`, `FPL_BANK` | Optional overrides; normally read from the API |
+| `FPL_ACCOUNT_STORE` and friends | Optional accounts; see [Accounts](#accounts) |
 
 ## License
 

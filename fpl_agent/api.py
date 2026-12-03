@@ -12,8 +12,9 @@ start), and a scheduler keeps it fresh by calling ``POST /api/refresh`` with
 the ``X-Refresh-Token`` header set to FPL_REFRESH_TOKEN.
 
 Stateless per request: a team's saved settings (locked/banned players, free
-transfer and bank overrides) arrive as query parameters, so the web app can
-keep them in the visitor's browser. Each team's synced data is cached in
+transfer and bank overrides, chip pins) arrive as query parameters, so the web
+app can keep them in the visitor's browser, or in their account when signed in
+(``fpl_agent.accounts``: optional, off unless FPL_ACCOUNT_STORE is set). Each team's synced data is cached in
 memory for a few minutes, so changing options re-solves without calling FPL
 again.
 """
@@ -32,11 +33,15 @@ from contextlib import asynccontextmanager
 from typing import Literal
 
 import pandas as pd
-from fastapi import FastAPI, Header, HTTPException, Query
+from fastapi import FastAPI, Header, HTTPException, Query, Request
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 
 from fpl_agent import engine
+from fpl_agent.accounts import routes as accounts
+from fpl_agent.accounts.models import parse_pins
 from fpl_agent.engine import POS, DataNotReady, EngineError, Plan, PlanOptions, Setup
 
 logger = logging.getLogger(__name__)
@@ -82,6 +87,9 @@ def _load_data_now() -> None:
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    # Fail closed: a misconfigured account setup stops the server from starting.
+    if accounts.config().enabled:
+        accounts.store()
     stop = threading.Event()
     if _background_refresh():
         threading.Thread(target=_refresh_loop, args=(stop,), name="fpl-refresh", daemon=True).start()
@@ -90,12 +98,26 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="FPL Agent API", version="0.1.0", lifespan=lifespan)
+# Browsers reach the API through the web app's same-origin /api proxy, so CORS
+# only matters for direct reads: GET only, no credentials, never a wildcard.
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[o for o in os.environ.get("FPL_API_CORS", "http://localhost:3000").split(",") if o],
+    allow_origins=[o for o in os.environ.get("FPL_API_CORS", "http://localhost:3000").split(",")
+                   if o and o != "*"],
     allow_methods=["GET"],
-    allow_headers=["*"],
+    allow_headers=["Accept", "Content-Type"],
+    allow_credentials=False,
 )
+app.middleware("http")(accounts.limit_body)
+app.include_router(accounts.auth)
+app.include_router(accounts.account)
+
+
+@app.exception_handler(RequestValidationError)
+async def _validation_error(request: Request, exc: RequestValidationError):
+    if request.url.path.startswith(accounts.PREFIXES):
+        return accounts.validation_error(request, exc)
+    return await request_validation_exception_handler(request, exc)
 
 
 # -- Caches -------------------------------------------------------------------
@@ -324,8 +346,17 @@ def plan_payload(plan: Plan, rival_entry: int | None = None) -> dict:
         "lineup": {"xi": rec.starting_xi, "bench": rec.bench_order, "formation": _formation(plan)},
         "chip_advice": plan.chip_advice,
         "chip_plan": [{"name": c.name, "label": c.label, "gw": c.gw, "gain": _num(c.gain),
-                       "expires": c.expires, "on_wildcard_squad": c.on_wildcard_squad}
+                       "expires": c.expires, "on_wildcard_squad": c.on_wildcard_squad,
+                       "pinned": c.pinned}
                       for c in plan.chip_plan],
+        # Pins that stand, what each costs against its best free week, and any
+        # that were ignored (chip played, week passed, clash) with the reason.
+        "chip_pins": {
+            "pinned": plan.pins.pinned,
+            "costs": [{**c, "pinned_gain": _num(c["pinned_gain"]), "best_gain": _num(c["best_gain"]),
+                       "cost": _num(c["cost"])} for c in plan.pins.costs],
+            "ignored": plan.pins.ignored,
+        },
         "plan_by_gw": [{"gw": g, "captain": res.captains.get(g), "xi_points": _num(xi_points[g]),
                         "bench_points": _num(res.bench_points.get(g, 0))} for g in res.gameweeks],
         "players": _player_cards(plan, ids, gws, next_gw, eo, rival_squad),
@@ -377,12 +408,18 @@ def team_plan(
     rival: int | None = None,
     locked: str | None = Query(None, description="Comma-separated player ids"),
     banned: str | None = Query(None, description="Comma-separated player ids"),
+    pins: str | None = Query(None, max_length=64,
+                             description="Chips committed to a week: chip:gw pairs, e.g. bboost:24,3xc:30"),
     fresh: bool = False,
 ) -> dict:
     if team_id <= 0:
         raise HTTPException(400, "Team IDs are positive numbers.")
+    try:
+        chip_pins = parse_pins(pins)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
     key = (team_id, horizon, chip, free_transfers, bank, ft_value, bench_weight, consistency, chase,
-           league, rival, _ids(locked), _ids(banned))
+           league, rival, _ids(locked), _ids(banned), frozenset(chip_pins.items()))
     try:
         setup = _setup(team_id, league, fresh)
         with _setups_lock:
@@ -394,7 +431,7 @@ def team_plan(
             horizon=horizon, free_transfers=free_transfers, bank=bank,
             wildcard=chip == "wildcard", free_hit=chip == "freehit",
             bench_weight=bench_weight, ft_value=ft_value, consistency=consistency, chase=chase,
-            locked=_ids(locked), banned=_ids(banned),
+            locked=_ids(locked), banned=_ids(banned), chip_pins=chip_pins,
         ), record=False)
     except DataNotReady as exc:
         return JSONResponse({"detail": str(exc)}, status_code=503, headers={"Retry-After": "60"})
