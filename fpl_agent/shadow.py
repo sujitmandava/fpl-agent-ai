@@ -24,6 +24,10 @@ Stored in the team's memory file under ``"shadow"``::
                       "captain": id, "vice": id, "entered_at": iso, "saw_model": false}}}
 
 A week with no entry keeps the previous week's lineup and makes no transfers.
+
+``"skip": {"13": "reason"}`` lists gameweeks left out of the comparison, such
+as a week the account didn't follow the model. The shadow still plays them
+(its state carries on), they just don't count toward the gain.
 """
 
 from __future__ import annotations
@@ -105,6 +109,17 @@ class Shadow:
     def hits(self, gw: int, max_ft: int) -> int:
         n = len(self.data["weeks"].get(str(gw), {}).get("transfers", []))
         return HIT * max(0, n - self.state_before(gw, max_ft)["ft"])
+
+    @property
+    def skipped(self) -> dict[int, str]:
+        """Gameweeks left out of the comparison → why."""
+        return {int(k): v for k, v in self.data.get("skip", {}).items()}
+
+    def skip(self, gw: int, reason: str) -> None:
+        self.data.setdefault("skip", {})[str(gw)] = reason
+
+    def unskip(self, gw: int) -> None:
+        self.data.get("skip", {}).pop(str(gw), None)
 
     # -- Edits --------------------------------------------------------------------
 

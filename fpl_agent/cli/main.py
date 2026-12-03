@@ -862,6 +862,26 @@ def shadow_lineup(ctx: click.Context, captain: str | None, vice: str | None, ben
     ctx.invoke(shadow_show)
 
 
+@shadow.command("skip")
+@click.argument("gameweek", type=int)
+@click.option("--reason", default="account didn't follow the model", show_default=True)
+@click.option("--undo", "undo_", is_flag=True, help="Count the gameweek again.")
+@click.pass_context
+def shadow_skip(ctx: click.Context, gameweek: int, reason: str, undo_: bool) -> None:
+    """Leave a gameweek out of the comparison, e.g. one where the account didn't follow the model."""
+    mem = _memory(ctx, ctx.obj["manager_id"])
+    sh = _load_shadow(mem)
+    if gameweek < sh.start_gw:
+        raise click.ClickException(f"The shadow team plays from GW{sh.start_gw}.")
+    if undo_:
+        sh.unskip(gameweek)
+        console.print(f"GW{gameweek} counts in the comparison again.")
+    else:
+        sh.skip(gameweek, reason)
+        console.print(f"GW{gameweek} left out of the comparison: {reason}.")
+    mem.save()
+
+
 @shadow.command("undo")
 @click.pass_context
 def shadow_undo(ctx: click.Context) -> None:
@@ -892,9 +912,10 @@ def track(ctx: click.Context, manager_id: int) -> None:
     lg = setup.league
     mine = lg.mine.weekly if lg and lg.mine else {}
 
+    skip = sh.skipped
     rows = []
     for g in range(sh.start_gw, finished + 1):
-        if g not in mine or g not in pts:
+        if g not in mine or g not in pts or g in skip:
             continue
         shadow_pts = sh.points(g, pts[g], pos, mft)
         wk = sh.data["weeks"].get(str(g)) or {}
@@ -918,18 +939,37 @@ def track(ctx: click.Context, manager_id: int) -> None:
                    else " → you are ahead" if hi < 0 else " → not yet clear")
         console.print(f"Model gain: [bold]{run:+d}[/] over {len(rows)} GW, {m:+.1f} per GW{ci}{verdict}")
 
+    for g in sorted(skip):
+        console.print(f"[dim]GW{g} left out: {skip[g]}.[/]")
+
+    if not mine:
+        return
+    store = FPLStore(db_path=ctx.obj["db"])
+    try:
+        gws = store.gameweeks_df()
+    finally:
+        store.close()
+    fpl_avg = {int(r.id): int(r.average_score) for r in gws.itertuples()
+               if r.finished and pd.notna(r.average_score) and r.average_score}
+    baselines = [("FPL overall average", [fpl_avg])] if fpl_avg else []
     if lg and lg.mine:
-        others = [r.weekly for r in lg.rivals if r.entry != lg.me]
-        res = league_before_after(mine, others, sh.start_gw)
-        b, s = res["before"], res["since"]
-        console.print(f"\n[bold]{lg.name}[/]: your points minus the league average per GW")
-        console.print(f"  Before the model (GW{min(mine)}–{sh.start_gw - 1}): {b[0]:+.1f}")
+        baselines.append((f"{lg.name} average", [r.weekly for r in lg.rivals if r.entry != lg.me]))
+    if baselines:
+        console.print("\n[bold]Before and after the model[/]: your points minus an average, per GW")
+    for label, others in baselines:
+        res = league_before_after(mine, others, sh.start_gw, set(skip))
+        if not res["n_before"]:
+            continue
+        b, s_ = res["before"], res["since"]
+        line = f"  {label}: before (GW{res['by_gw'][0][0]}–{sh.start_gw - 1}) {b[0]:+.1f}"
         if res["n_since"]:
-            console.print(f"  Since (GW{sh.start_gw}–{max(g for g, _ in res['by_gw'])}): {s[0]:+.1f}")
+            line += f" · since {s_[0]:+.1f} over {res['n_since']} GW"
         if "change" in res:
             c = res["change"]
-            console.print(f"  Change: {c[0]:+.1f} per GW (95% interval {c[1]:+.1f} to {c[2]:+.1f})")
-        console.print("[dim]  Rival weeks swing a lot, so this can only show a large effect; "
+            line += f" · change {c[0]:+.1f} (95% interval {c[1]:+.1f} to {c[2]:+.1f})"
+        console.print(line)
+    if baselines:
+        console.print("[dim]  Your own weeks swing a lot, so these can only show a large effect; "
                       "the shadow comparison is the one to trust.[/]")
 
 

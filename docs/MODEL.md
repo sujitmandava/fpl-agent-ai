@@ -479,8 +479,15 @@ after a logged `recommend` for that gameweek is flagged, because seeing
 the advice pulls the shadow toward it and hides the gain. Advice seen in
 the web app can't be detected.
 
-**Mini-league before and after (context only).** Your points minus the
-league average per gameweek, before the shadow started vs since. Over
+A week where the account didn't follow the model (a missed deadline, say)
+says nothing about the model: leave it out with
+`shadow -m ID skip 13 --reason "missed the deadline"` (`--undo` to count it
+again). The shadow still plays it; it just doesn't count, here or below.
+
+**Before and after, against an average (context only).** Your points minus
+an average per gameweek, before the shadow started vs since, against two
+averages: FPL's overall average (every manager, the standard public
+benchmark) and your mini-league's (excluding you). Over
 GW1–11 that difference swung by ±10 points a week, so even 26 weeks after
 the switch it can only detect a change of more than about 7 points a week.
 The shadow difference is much less noisy because the two teams share most

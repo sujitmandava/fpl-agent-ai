@@ -8,10 +8,12 @@ happened otherwise:
    ``account − shadow`` per gameweek, after hits, with a 95% interval for
    the average. The two teams share most players, so the difference is much
    less noisy than any comparison with rivals.
-2. **Mini-league, before and after**: your points minus the league average
-   (excluding you) per gameweek, before the model vs since. Free and needs
-   no effort, but rival weeks swing a lot (about ±10 a week here), so even
-   a season of it can only spot a large gain. Treat it as context.
+2. **Before and after, against an average**: your points minus an average
+   per gameweek, before the model vs since. Two averages: FPL's overall
+   average (every manager; the standard public benchmark, and steadier than
+   a handful of rivals) and your mini-league's. Free and automatic, but your
+   own weeks swing a lot (about ±10 a week here), so even a season of it
+   can only spot a large gain. Treat it as context.
 
 This module also holds the scoring rules both use (auto-subs, captaincy).
 """
@@ -84,14 +86,18 @@ def mean_ci(values: list[float]) -> tuple[float, float, float]:
     return m, m - h, m + h
 
 
-def league_before_after(mine: dict[int, int], others: list[dict[int, int]], model_from: int
-                        ) -> dict:
-    """Your points minus the league average per gameweek, before the model and since.
+def league_before_after(mine: dict[int, int], others: list[dict[int, int]], model_from: int,
+                        skip: set[int] | frozenset[int] = frozenset()) -> dict:
+    """Your points minus the others' average per gameweek, before the model and since.
 
-    *mine* and each of *others* map gameweek → points after hits.
+    *mine* and each of *others* map gameweek → points after hits. For FPL's
+    overall average pass a single dict of gameweek averages. Gameweeks in
+    *skip* count on neither side.
     """
     rows = []
     for gw in sorted(mine):
+        if gw in skip:
+            continue
         theirs = [o[gw] for o in others if gw in o]
         if theirs:
             rows.append((gw, mine[gw] - sum(theirs) / len(theirs)))

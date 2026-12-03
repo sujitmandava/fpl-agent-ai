@@ -53,3 +53,11 @@ def test_mean_ci_and_league_before_after():
     res = league_before_after(mine, others, 6)
     assert res["n_before"] == 5 and res["n_since"] == 5
     assert abs(res["change"][0] - 10) < 1e-9
+
+
+def test_skipped_gameweeks_count_on_neither_side():
+    mine = {1: 50, 2: 60, 3: 70, 4: 80}
+    res = league_before_after(mine, [{1: 50, 2: 50, 3: 50, 4: 50}], model_from=3, skip={3})
+    assert [g for g, _ in res["by_gw"]] == [1, 2, 4]
+    assert res["n_before"] == 2 and res["n_since"] == 1
+    assert res["since"][0] == 30

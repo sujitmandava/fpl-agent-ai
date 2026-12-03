@@ -83,3 +83,14 @@ def test_undo_restores_last_week():
     sh.transfer(13, 8, 22, POS, CLUB, COST, MAX_FT)
     sh.undo(13, MAX_FT)
     assert 8 in sh.squad_now(13, MAX_FT)[0] and sh.hits(13, MAX_FT) == 0
+
+
+def test_skip_and_unskip_a_gameweek():
+    from fpl_agent.shadow import Shadow
+    from fpl_agent.tracking import Lineup
+    squad = list(range(1, 16))
+    sh = Shadow.start(13, Lineup(squad[:11], squad[11:], 1, 2), {p: 50 for p in squad}, 0, 1)
+    sh.skip(13, "account didn't follow the model")
+    assert sh.skipped == {13: "account didn't follow the model"}
+    sh.unskip(13)
+    assert sh.skipped == {}

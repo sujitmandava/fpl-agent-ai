@@ -131,6 +131,8 @@ class FPLStore:
 
     def _upsert_gameweeks(self, raw: list[dict]) -> None:
         df = pd.json_normalize(raw)
+        # The API calls the average "average_entry_score".
+        df = df.rename(columns={"average_entry_score": "average_score"})
         cols = [
             "id", "name", "deadline_time", "is_current", "is_next",
             "finished", "highest_score", "average_score",
