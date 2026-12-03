@@ -19,6 +19,7 @@ league average; for defence, lower is better). Expected goals in a fixture::
 
 from __future__ import annotations
 
+import logging
 import math
 from dataclasses import dataclass
 
@@ -29,6 +30,12 @@ XG_WEIGHT = 0.7
 DECAY = 0.92            # weight multiplier per gameweek of age
 PRIOR_MATCHES = 4.0     # strength of the FPL-strength prior, in matches
 ITERATIONS = 25
+# Goal-rate change per step of FPL's 1–5 overall strength, used as the prior
+# when attack/defence strengths are missing. 0.12 is the slope of fitted
+# ratings on overall strength over 2026/27 GW1–13 (attack and defence alike).
+OVERALL_STEP = 0.12
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -87,18 +94,34 @@ def match_table(history: pd.DataFrame, fixtures: pd.DataFrame) -> pd.DataFrame:
 
 
 def _strength_prior(teams: pd.DataFrame) -> tuple[dict[int, float], dict[int, float]]:
-    if teams.empty or "strength_attack_home" not in teams.columns:
+    """Attack and defence priors from FPL's own team strengths (1.0 = average).
+
+    FPL used to publish attack/defence strengths (~1000–1400). From 2026/27
+    those come through as 0 and only the 1–5 overall ratings are filled in,
+    so fall back to those rather than silently dropping the prior.
+    """
+    if teams.empty:
         return {}, {}
-    att = (teams["strength_attack_home"] + teams["strength_attack_away"]) / 2
-    dfn = (teams["strength_defence_home"] + teams["strength_defence_away"]) / 2
-    if att.mean() <= 0 or dfn.mean() <= 0:
-        return {}, {}
-    # FPL strength numbers are compressed (±15%); squaring widens them to a
-    # realistic spread of goal rates.
-    att_p = (att / att.mean()) ** 2
-    dfn_p = (dfn.mean() / dfn) ** 2
     ids = teams["id"].astype(int)
-    return dict(zip(ids, att_p)), dict(zip(ids, dfn_p))
+    cols = ("strength_attack_home", "strength_attack_away",
+            "strength_defence_home", "strength_defence_away")
+    if all(c in teams.columns for c in cols):
+        att = (teams["strength_attack_home"].fillna(0) + teams["strength_attack_away"].fillna(0)) / 2
+        dfn = (teams["strength_defence_home"].fillna(0) + teams["strength_defence_away"].fillna(0)) / 2
+        if (att > 0).all() and (dfn > 0).all():
+            # FPL strength numbers are compressed (±15%); squaring widens them to a
+            # realistic spread of goal rates.
+            att_p = (att / att.mean()) ** 2
+            dfn_p = (dfn.mean() / dfn) ** 2
+            return dict(zip(ids, att_p)), dict(zip(ids, dfn_p))
+    if {"strength_overall_home", "strength_overall_away"} <= set(teams.columns):
+        overall = (teams["strength_overall_home"].fillna(0) + teams["strength_overall_away"].fillna(0)) / 2
+        if (overall > 0).all() and overall.std() > 0:
+            z = overall - overall.mean()
+            return (dict(zip(ids, np.exp(OVERALL_STEP * z))),
+                    dict(zip(ids, np.exp(-OVERALL_STEP * z))))
+    logger.warning("No FPL team strengths to use as a prior; team ratings use results only.")
+    return {}, {}
 
 
 def fit_team_ratings(
