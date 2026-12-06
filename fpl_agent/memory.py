@@ -16,7 +16,7 @@ What it holds:
 * **Preferences**: locked players (never sell / must buy), banned players
   (never buy / sell if owned), free-text notes.
 * **Recommendation log**: the last recommendations, so you can compare plan
-  vs. outcome.
+  vs. outcome (``track`` scores them once the gameweek is played).
 
 If the FPL API is unreachable, the agent plans from the last snapshot.
 """
@@ -33,7 +33,7 @@ from fpl_agent.data_ingest.manager import ManagerState
 
 DEFAULT_PATH = Path("fpl_memory.json")
 MEMORY_VERSION = 1
-MAX_RECOMMENDATIONS = 20
+MAX_RECOMMENDATIONS = 100
 POS = {1: "GK", 2: "DEF", 3: "MID", 4: "FWD"}
 
 
@@ -220,11 +220,17 @@ class AgentMemory:
         self.data["recommendations"].append({
             "gw": gw,
             "created_at": _now(),
-            "transfers": [{"out": t.sell_name, "in": t.buy_name} for t in rec.transfers],
+            "transfers": [{"out": t.sell_name, "in": t.buy_name,
+                           "out_id": int(t.sell_id), "in_id": int(t.buy_id)} for t in rec.transfers],
             "hits": rec.transfer_cost,
             "captain": names.get(rec.captain_id),
             "vice_captain": names.get(rec.vice_captain_id),
             "starting_xi": [names.get(p) for p in rec.starting_xi],
+            # Ids, so `track` can score the advice once the gameweek is played.
+            "starting_xi_ids": [int(p) for p in rec.starting_xi],
+            "bench_ids": [int(p) for p in rec.bench_order],
+            "captain_id": int(rec.captain_id) if rec.captain_id is not None else None,
+            "vice_captain_id": int(rec.vice_captain_id) if rec.vice_captain_id is not None else None,
             "projected_points": rec.next_gw_points,
             "chip_advice": chip_advice,
         })

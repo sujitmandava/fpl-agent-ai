@@ -182,6 +182,15 @@ def _held_points(squad: list[int], positions: dict[int, int], xpts: dict[int, fl
     return sum(xpts.get(p, 0.0) for p in xi) + (xpts.get(cap, 0.0) if cap else 0.0), cap
 
 
+def likely_captain(squad: list[int], players: pd.DataFrame, forecast: pd.DataFrame, gw: int) -> int | None:
+    """The player a held squad would most likely captain in *gw*: the best xPts in its best XI."""
+    col = f"expected_points_gw{gw}"
+    if col not in forecast.columns:
+        return None
+    positions = dict(zip(players["id"].astype(int), players["element_type"].astype(int)))
+    return _held_points(squad, positions, forecast.set_index("player_id")[col].to_dict())[1]
+
+
 @dataclass
 class HeadToHead:
     rival: Rival

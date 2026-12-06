@@ -14,6 +14,7 @@ POSITION_MAP = {1: "GK", 2: "DEF", 3: "MID", 4: "FWD"}
 CLOSE_MARGIN = 1.0
 CLOSE_MAX_EXTRA_COST = 10       # without a known bank, alternatives may cost up to £1.0m more
 CAPTAIN_CLOSE = 0.3             # next-GW xPts gap for a close captaincy call
+CAPTAIN_SHORTLIST = 4           # captain options shown (more if more are close)
 
 
 @dataclass
@@ -35,6 +36,33 @@ class Transfer:
 
 
 @dataclass
+class CaptainCall:
+    """The armband decision for the next gameweek.
+
+    The captain is the starter with the most xPts. When others are within
+    ``CAPTAIN_CLOSE`` of him the gap is noise, so the tie is broken instead:
+
+    * against a rival you trail, avoid their likely captain (``differential``);
+    * against a rival you lead, match their likely captain (``cover``);
+    * otherwise take the likeliest to return (``p_return``).
+
+    A walk-forward test (GW4–11, 2026/27) found chance of return, form and
+    influence add nothing to xPts for captaincy on average, so they only
+    settle ties; they never override a clear xPts gap.
+    """
+    captain_id: int
+    vice_captain_id: int
+    rule: str                           # "xpts" | "p_return" | "differential" | "cover"
+    close: bool                         # another starter within CAPTAIN_CLOSE xPts
+    reason: str
+    # [{"id", "xpts", "delta" (vs the top xPts), "p_return", "returns"}], by xPts
+    options: list[dict] = field(default_factory=list)
+    rival_name: str | None = None
+    rival_captain: int | None = None    # their likeliest captain next GW (best in their XI)
+    chasing: bool | None = None         # True if you trail the rival, None without one
+
+
+@dataclass
 class Recommendation:
     """Full recommendation payload."""
     transfers: list[Transfer]
@@ -51,6 +79,7 @@ class Recommendation:
     next_gw_points: float = 0.0
     horizon_points: float = 0.0
     horizon_delta: float | None = None  # vs. current squad over the horizon, after hits
+    captain_call: CaptainCall | None = None
 
 
 def build_recommendation(
@@ -63,6 +92,9 @@ def build_recommendation(
     fixtures: pd.DataFrame | None = None,
     teams: pd.DataFrame | None = None,
     bank: int | None = None,
+    rival_name: str | None = None,
+    rival_captain: int | None = None,
+    chasing: bool | None = None,
 ) -> Recommendation:
     """Transform raw optimizer output into a structured recommendation.
 
@@ -78,6 +110,10 @@ def build_recommendation(
     bank : int, optional
         Bank before transfers (×10). Close-call alternatives are limited to
         what the money left after the plan's transfers could buy.
+    rival_name, rival_captain, chasing : optional
+        The mini-league rival, the player they'll likely captain next
+        gameweek, and whether you trail them. Used to break close captaincy
+        calls (see ``CaptainCall``).
     """
     pid_to_name = dict(zip(players["id"], players["web_name"]))
     pid_to_pos = dict(zip(players["id"], players["element_type"]))
@@ -116,12 +152,13 @@ def build_recommendation(
                        key=lambda p: pid_to_next.get(p, 0), reverse=True)
     bench_order = bench_gk + bench_out
 
-    if opt_result.captain_id is not None:
-        captain_id = opt_result.captain_id
-        vice_captain_id = opt_result.vice_captain_id or captain_id
-    else:
-        by_next = sorted(starting_xi, key=lambda p: pid_to_next.get(p, 0), reverse=True)
-        captain_id, vice_captain_id = by_next[0], by_next[1]
+    pret_col = "p_return_next" if "p_return_next" in forecast.columns else None
+    pid_to_pret = dict(zip(forecast["player_id"], forecast[pret_col])) if pret_col else {}
+    call = captain_call(starting_xi, pid_to_name, pid_to_next, pid_to_pret, forecast,
+                        rival_name=rival_name, rival_captain=rival_captain, chasing=chasing)
+    captain_id, vice_captain_id = call.captain_id, call.vice_captain_id
+    if opt_result.captain_id is not None and captain_id != opt_result.captain_id:
+        _move_armband(opt_result, captain_id, vice_captain_id, pid_to_next)
 
     # -- Deltas ---------------------------------------------------------------
     if baseline is not None:
@@ -141,6 +178,7 @@ def build_recommendation(
         transfers=transfers,
         captain_id=captain_id,
         vice_captain_id=vice_captain_id,
+        call=call,
         pid_to_name=pid_to_name,
         pid_to_next=pid_to_next,
         pid_to_team=pid_to_team,
@@ -167,7 +205,87 @@ def build_recommendation(
         next_gw_points=opt_result.next_gw_points,
         horizon_points=opt_result.horizon_points,
         horizon_delta=horizon_delta,
+        captain_call=call,
     )
+
+
+# -- Captaincy ----------------------------------------------------------------
+
+def captain_call(
+    xi: list[int], pid_to_name: dict, pid_to_next: dict, pid_to_pret: dict,
+    forecast: pd.DataFrame | None = None, *, rival_name: str | None = None,
+    rival_captain: int | None = None, chasing: bool | None = None,
+) -> CaptainCall:
+    """Pick the captain and vice from *xi* and explain the call (see ``CaptainCall``)."""
+    xp = lambda p: float(pid_to_next.get(p, 0.0) or 0.0)  # noqa: E731
+    pr = lambda p: float(pid_to_pret.get(p, 0.0) or 0.0)  # noqa: E731
+    name = lambda p: pid_to_name.get(p, str(p))  # noqa: E731
+    ranked = sorted(xi, key=lambda p: (-xp(p), -pr(p)))
+    top = ranked[0]
+    close = [p for p in ranked if xp(top) - xp(p) < CAPTAIN_CLOSE]
+    rival = rival_name or "your rival"
+
+    pick, rule = top, "xpts"
+    if len(close) > 1:
+        if chasing is not None and rival_captain in close:
+            if chasing:
+                pool, rule = [p for p in close if p != rival_captain], "differential"
+                pick = max(pool, key=lambda p: (pr(p), xp(p)))
+            else:
+                pick, rule = rival_captain, "cover"
+        else:
+            pick, rule = max(close, key=lambda p: (pr(p), xp(p))), "p_return"
+    vice = next(p for p in ranked if p != pick) if len(ranked) > 1 else pick
+
+    if rule == "xpts":
+        runner = ranked[1] if len(ranked) > 1 else top
+        reason = (f"Clear pick: {xp(top) - xp(runner):.1f} xPts ahead of {name(runner)}. "
+                  f"Under {CAPTAIN_CLOSE:.1f} apart would count as a close call.")
+    elif rule == "p_return":
+        others = [p for p in close if p != pick]
+        if pick == top:
+            reason = (f"Close call with {_names(others, name)}. "
+                      f"{name(pick)} has the most xPts and the best chance of returning ({pr(pick):.0%}).")
+        else:
+            reason = (f"Close call: {name(pick)} is {xp(top) - xp(pick):.1f} xPts behind {name(top)} "
+                      f"but likelier to return ({pr(pick):.0%} vs {pr(top):.0%}).")
+    elif rule == "differential":
+        reason = (f"Close call: {rival} will likely captain {name(rival_captain)}. "
+                  + (f"{name(pick)} has the most xPts and is the differential while you chase."
+                     if pick == top else f"{name(pick)} is the differential while you chase."))
+    else:
+        reason = (f"Close call: {rival} will likely captain {name(pick)}. "
+                  "Matching their captain protects your lead.")
+
+    labels = {}
+    if forecast is not None and "returns" in forecast.columns:
+        labels = {int(r.player_id): f"{int(r.returns)}/{int(r.apps)}"
+                  for r in forecast.itertuples(index=False) if getattr(r, "apps", 0)}
+    shown = ranked[:max(CAPTAIN_SHORTLIST, len(close))]
+    options = [{"id": int(p), "xpts": round(xp(p), 2), "delta": round(xp(p) - xp(top), 2),
+                "p_return": round(pr(p), 3) if p in pid_to_pret else None,
+                "returns": labels.get(int(p))} for p in shown]
+    return CaptainCall(captain_id=int(pick), vice_captain_id=int(vice), rule=rule,
+                       close=len(close) > 1, reason=reason, options=options,
+                       rival_name=rival_name, rival_captain=rival_captain, chasing=chasing)
+
+
+def _names(ids: list[int], name) -> str:
+    parts = [name(p) for p in ids]
+    return parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1]
+
+
+def _move_armband(res: OptimizationResult, captain: int, vice: int, pid_to_next: dict) -> None:
+    """Give the first gameweek's armband to *captain* and update the totals that count it."""
+    first = res.gameweeks[0] if res.gameweeks else None
+    old = res.captain_id
+    diff = float(pid_to_next.get(captain, 0.0)) - float(pid_to_next.get(old, 0.0))
+    res.captain_id, res.vice_captain_id = captain, vice
+    res.next_gw_points = round(res.next_gw_points + diff, 2)
+    res.horizon_points = round(res.horizon_points + diff, 2)
+    if first is not None:
+        res.captains[first] = captain
+        res.captain_points[first] = round(float(pid_to_next.get(captain, 0.0)), 2)
 
 
 # -- Helpers ------------------------------------------------------------------
@@ -306,6 +424,7 @@ def _generate_rationale(
     transfers: list[Transfer],
     captain_id: int,
     vice_captain_id: int,
+    call: CaptainCall | None = None,
     pid_to_name: dict[int, str],
     pid_to_next: dict[int, float],
     pid_to_team: dict[int, int],
@@ -350,9 +469,14 @@ def _generate_rationale(
         f"Vice:    {pid_to_name.get(vice_captain_id, vice_captain_id)} "
         f"({pid_to_next.get(vice_captain_id, 0):.1f} EP)"
     )
-    gap = pid_to_next.get(captain_id, 0) - pid_to_next.get(vice_captain_id, 0)
-    if gap < CAPTAIN_CLOSE:
-        lines.append(f"  Close call: captain and vice are {gap:.1f} xPts apart; either is defensible.")
+    if call is not None:
+        lines.append(f"  {call.reason}")
+        for o in call.options:
+            mark = "C" if o["id"] == captain_id else "V" if o["id"] == vice_captain_id else " "
+            ret = f"{o['p_return']:.0%}" if o["p_return"] is not None else "n/a"
+            them = f"  ({call.rival_name or 'rival'}'s likely captain)" if o["id"] == call.rival_captain else ""
+            lines.append(f"    {mark} {pid_to_name.get(o['id'], o['id']):<14} {o['xpts']:4.1f} xPts "
+                         f"{o['delta']:+.1f}  return {ret}  {fx(o['id'])}{them}")
     lines.append("")
     lines.append(f"Projected {gw_label} (XI + captain): {opt_result.next_gw_points:.1f}")
     lines.append(f"Change vs. no transfers, {gw_label}: {delta:+.1f} (after hits)")

@@ -147,6 +147,9 @@ League effective ownership also appears next to close-call transfer options.
 ```bash
 python fpl_agent.py backtest               # walk-forward accuracy on played gameweeks
 python fpl_agent.py hypotheses             # re-test open hypotheses; run after each gameweek
+python fpl_agent.py shadow -m ID start      # copy your account into a local no-model "shadow" team
+python fpl_agent.py shadow -m ID transfer A B / lineup --captain X --bench "GK,S1,S2,S3" / show
+python fpl_agent.py track -m ID             # model gain: account vs shadow team, and vs the mini-league
 ```
 
 ## Modules

@@ -1,0 +1,35 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "cramped-padding",
+        "value": "*",
+        "files": [
+          "brag-output/composition/index.html"
+        ],
+        "createdAt": "2026-11-23T18:05:02.326Z",
+        "reason": "Claude: video composition mirrors shipped Board/tag CSS verbatim (name chips padding 0 4px from Board.module.css); not product UI"
+      },
+      {
+        "rule": "undersized-ui-text",
+        "value": "*",
+        "files": [
+          "brag-output/composition/index.html"
+        ],
+        "createdAt": "2026-11-23T18:05:02.337Z",
+        "reason": "Claude: component CSS is authored at app px then scaled with CSS zoom 1.6-2.7x; stills show rendered text at 18-40px"
+      },
+      {
+        "rule": "nested-cards",
+        "value": "*",
+        "files": [
+          "brag-output/composition/index.html"
+        ],
+        "createdAt": "2026-11-23T18:05:02.348Z",
+        "reason": "Claude: aluminium frame around the melamine board is the shipped DESIGN.md tactics-board metaphor, mirrored for the video"
+      }
+    ]
+  }
+}
