@@ -5,6 +5,8 @@ import { useCallback, useEffect, useState } from "react";
 // Per-team settings live in this browser only (there are no accounts).
 export interface TeamSettings {
   horizon: number;
+  // This visit only, never saved: a chip is for one gameweek, and a saved one
+  // outlives its use (a played Free Hit made every later plan request fail).
   chip: "none" | "wildcard" | "freehit";
   freeTransfers: number | null; // one-off override; null = from public data
   bank: number | null;          // £m; null = from public data
@@ -38,7 +40,8 @@ const key = (teamId: number) => `fpl-agent:team:${teamId}`;
 function read(teamId: number): TeamSettings {
   try {
     const raw = window.localStorage.getItem(key(teamId));
-    return raw ? { ...DEFAULT_SETTINGS, ...JSON.parse(raw) } : DEFAULT_SETTINGS;
+    // Ignore a chip saved by older versions of the app.
+    return raw ? { ...DEFAULT_SETTINGS, ...JSON.parse(raw), chip: "none" } : DEFAULT_SETTINGS;
   } catch {
     return DEFAULT_SETTINGS;
   }
@@ -59,7 +62,7 @@ export function useTeamSettings(teamId: number) {
       setSettings((prev) => {
         const next = { ...prev, ...patch };
         try {
-          window.localStorage.setItem(key(teamId), JSON.stringify(next));
+          window.localStorage.setItem(key(teamId), JSON.stringify({ ...next, chip: undefined }));
         } catch {
           /* private mode or storage blocked: keep it for this visit only */
         }
