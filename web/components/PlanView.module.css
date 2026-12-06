@@ -327,3 +327,52 @@
   color: var(--ink-3);
   transform: rotate(-3deg);
 }
+
+/* -- Captain shortlist ----------------------------------------------------- */
+
+.closeTag {
+  margin-left: 8px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgb(255 212 0 / 0.16);
+  color: var(--yellow);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  vertical-align: 2px;
+}
+
+.capRow td { background: rgb(255 212 0 / 0.1); }
+
+.nameBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+  vertical-align: middle;
+}
+.nameBtn:hover { text-decoration: underline; text-underline-offset: 3px; }
+
+.capBadge, .viceBadge, .badgeGap {
+  display: inline-grid;
+  place-items: center;
+  width: 17px;
+  height: 17px;
+  border-radius: 4px;
+  font-size: 9.5px;
+  font-weight: 800;
+  line-height: 1;
+  flex: none;
+}
+.capBadge { background: var(--yellow); color: var(--ink); box-shadow: 0 1px 2px rgb(21 24 28 / 0.35); }
+.viceBadge { background: #fff; color: var(--ink); box-shadow: 0 1px 2px rgb(21 24 28 / 0.35); }
+
+.rivalPick { font-size: 12px; color: var(--ink-3); }
+.outBand { color: var(--ink-3); }

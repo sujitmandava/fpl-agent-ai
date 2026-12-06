@@ -38,6 +38,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from fpl_agent import engine
 from fpl_agent.engine import POS, DataNotReady, EngineError, Plan, PlanOptions, Setup
+from fpl_agent.planner.recommend import CAPTAIN_CLOSE
 
 logger = logging.getLogger(__name__)
 
@@ -293,6 +294,9 @@ def plan_payload(plan: Plan, rival_entry: int | None = None) -> dict:
     ids = set(setup.state.squad) | set(rec.starting_xi) | set(rec.bench) | league_ids
     for t in rec.transfers:
         ids |= {t.sell_id, t.buy_id} | {a["id"] for a in t.alternatives}
+    call = rec.captain_call
+    if call is not None:
+        ids |= {o["id"] for o in call.options} | ({call.rival_captain} if call.rival_captain else set())
 
     xi_points = {
         g: float(fc.get(f"expected_points_gw{g}", pd.Series(dtype=float))
@@ -321,6 +325,14 @@ def plan_payload(plan: Plan, rival_entry: int | None = None) -> dict:
         } for t in rec.transfers],
         "captain": rec.captain_id,
         "vice_captain": rec.vice_captain_id,
+        "captain_call": None if call is None else {
+            "rule": call.rule, "close": call.close, "reason": call.reason,
+            "margin": CAPTAIN_CLOSE, "rival_name": call.rival_name,
+            "rival_captain": call.rival_captain, "chasing": call.chasing,
+            "options": [{"id": o["id"], "xpts": _num(o["xpts"]), "delta": _num(o["delta"]),
+                         "p_return": _num(o["p_return"]), "returns": o["returns"]}
+                        for o in call.options],
+        },
         "lineup": {"xi": rec.starting_xi, "bench": rec.bench_order, "formation": _formation(plan)},
         "chip_advice": plan.chip_advice,
         "chip_plan": [{"name": c.name, "label": c.label, "gw": c.gw, "gain": _num(c.gain),
@@ -394,7 +406,7 @@ def team_plan(
             horizon=horizon, free_transfers=free_transfers, bank=bank,
             wildcard=chip == "wildcard", free_hit=chip == "freehit",
             bench_weight=bench_weight, ft_value=ft_value, consistency=consistency, chase=chase,
-            locked=_ids(locked), banned=_ids(banned),
+            locked=_ids(locked), banned=_ids(banned), rival=rival,
         ), record=False)
     except DataNotReady as exc:
         return JSONResponse({"detail": str(exc)}, status_code=503, headers={"Retry-After": "60"})

@@ -5,7 +5,7 @@ import { useEffect, useMemo, useState } from "react";
 import { SlidersHorizontal, ChevronRight } from "lucide-react";
 import type { ApiError } from "@/lib/api";
 import { usePlan } from "@/lib/usePlan";
-import type { Move, Plan, PlayerCard } from "@/lib/types";
+import type { CaptainCall, Move, Plan, PlayerCard } from "@/lib/types";
 import type { TeamSettings } from "@/lib/settings";
 import { deadline, firstName, fixed, ordinal, pct, signed, signedInt } from "@/lib/format";
 import Board, { Bench } from "./Board";
@@ -138,6 +138,10 @@ export default function PlanView({ teamId }: { teamId: number }) {
       </div>
 
       <div className={styles.below}>
+        {plan.captain_call && (
+          <CaptainShortlist call={plan.captain_call} plan={plan} onOpen={setOpenPlayer} />
+        )}
+
         <CloseCalls moves={plan.moves} players={players} />
 
         <section className={styles.section} aria-labelledby="chips">
@@ -354,18 +358,27 @@ function ChipRow({ plan, chip }: { plan: Plan; chip: TeamSettings["chip"] }) {
 function CaptainRow({ plan, rivalName, onOpen }: { plan: Plan; rivalName: string | null; onOpen: (id: number) => void }) {
   const c = plan.players[plan.captain];
   const v = plan.players[plan.vice_captain];
-  const rivalCap = plan.league?.rival?.captain;
+  const call = plan.captain_call;
+  // Next GW's picks are hidden until the deadline, so use the rival's likeliest captain.
+  const rivalCap = call?.rival_captain ?? plan.league?.rival?.captain;
   if (!c) return null;
   const stance = rivalName
     ? rivalCap === plan.captain
-      ? `Same captain as ${firstName(rivalName)}: it cancels out`
-      : `${firstName(rivalName)} captains ${plan.players[rivalCap ?? -1]?.name ?? "someone else"}: your swing pick`
+      ? `Same captain as ${firstName(rivalName)} likely picks: it cancels out`
+      : `${firstName(rivalName)} likely captains ${plan.players[rivalCap ?? -1]?.name ?? "someone else"}: your swing pick`
     : null;
+  const lead = call?.options[1] ? (call.options[0].id === c.id ? call.options[1] : call.options[0]) : null;
   return (
     <button type="button" className={`${styles.row} ${styles.moveBtn}`} onClick={() => onOpen(c.id)}>
       <span className={styles.rowMain}>
-        <span className={styles.what}>Captain {c.name}</span>
-        <span className={styles.proof}>{c.fixture} · vice {v?.name ?? "—"}</span>
+        <span className={styles.what}>
+          Captain {c.name}
+          {call?.close && <span className={styles.closeTag}>Close call</span>}
+        </span>
+        <span className={styles.proof}>
+          {c.fixture} · {pct(c.p_return_next)} to return · vice {v?.name ?? "—"}
+          {call && !call.close && lead?.delta != null && ` · ${fixed(-lead.delta)} clear`}
+        </span>
         {stance && <span className={styles.stance}>{stance}</span>}
       </span>
       <span className={styles.gainCol}>
@@ -373,6 +386,61 @@ function CaptainRow({ plan, rivalName, onOpen }: { plan: Plan; rivalName: string
         <span className={styles.gainCap}>xPts</span>
       </span>
     </button>
+  );
+}
+
+function CaptainShortlist({ call, plan, onOpen }: { call: CaptainCall; plan: Plan; onOpen: (id: number) => void }) {
+  const rival = call.rival_name ? firstName(call.rival_name) : null;
+  return (
+    <section className={styles.section} aria-labelledby="captain-shortlist">
+      <h2 id="captain-shortlist">Captain shortlist</h2>
+      <p className={styles.caption}>{call.reason}</p>
+      <div className={styles.tableWrap}>
+        <table className={styles.table}>
+          <thead>
+            <tr>
+              <th scope="col">Player</th>
+              <th scope="col" className={styles.wide}>Fixture</th>
+              <th scope="col" className={styles.num}>xPts</th>
+              <th scope="col" className={styles.num}>vs best</th>
+              <th scope="col" className={styles.num}>Return</th>
+              <th scope="col" className={`${styles.num} ${styles.wide}`}>Returned</th>
+            </tr>
+          </thead>
+          <tbody>
+            {call.options.map((o) => {
+              const p = plan.players[o.id];
+              const role = o.id === plan.captain ? "C" : o.id === plan.vice_captain ? "V" : null;
+              const inBand = o.delta != null && -o.delta < call.margin;
+              return (
+                <tr key={o.id} className={role === "C" ? styles.capRow : undefined}>
+                  <td>
+                    <button type="button" className={styles.nameBtn} onClick={() => onOpen(o.id)}>
+                      {role
+                        ? <span className={role === "C" ? styles.capBadge : styles.viceBadge} aria-label={role === "C" ? "Captain" : "Vice-captain"}>{role}</span>
+                        : <span className={styles.badgeGap} aria-hidden />}
+                      {p?.name ?? o.id}
+                    </button>
+                    {o.id === call.rival_captain && rival && <span className={styles.rivalPick}> · {rival}&apos;s likely C</span>}
+                  </td>
+                  <td className={styles.wide}>{p?.fixture ?? "—"}</td>
+                  <td className={styles.num}>{fixed(o.xpts)}</td>
+                  <td className={`${styles.num} ${inBand ? "" : styles.outBand}`}>{o.delta === 0 ? "—" : signed(o.delta, 2)}</td>
+                  <td className={styles.num}>{pct(o.p_return)}</td>
+                  <td className={`${styles.num} ${styles.wide}`}>{o.returns ?? "—"}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+      <p className={styles.caption}>
+        The armband goes to the most xPts. Within {fixed(call.margin)} of the best it&apos;s a close call: then it
+        goes against {rival ? `${rival}'s` : "your rival's"} likely captain when you&apos;re chasing, with it when you lead, or
+        to the player likeliest to return (a goal, assist, clean sheet or DC points). Over GW4–11, chance of return, form and
+        influence didn&apos;t pick better captains than xPts on average, so they only settle close calls.
+      </p>
+    </section>
   );
 }
 

@@ -102,6 +102,19 @@ export interface Chip {
   event: number | null;
 }
 
+/** How the armband was decided. xPts picks; a close call (within `margin`) is broken by the rival or return chance. */
+export interface CaptainCall {
+  rule: "xpts" | "p_return" | "differential" | "cover";
+  close: boolean;
+  reason: string;
+  margin: number;
+  rival_name: string | null;
+  /** The rival's likeliest captain next GW: the best xPts in their XI (picks are hidden until the deadline). */
+  rival_captain: number | null;
+  chasing: boolean | null;
+  options: { id: number; xpts: number | null; delta: number | null; p_return: number | null; returns: string | null }[];
+}
+
 export interface Plan {
   team: { id: number; name: string | null; overall_rank: number | null; overall_points: number | null };
   gameweek: { planning: number; next: number; deadline: string | null; horizon: number[] };
@@ -111,6 +124,7 @@ export interface Plan {
   moves: Move[];
   captain: number;
   vice_captain: number;
+  captain_call: CaptainCall | null;
   lineup: { xi: number[]; bench: number[]; formation: string };
   chip_advice: string[];
   /** Chips scheduled to distinct weeks before they expire; gw null = hold past the forecast. */

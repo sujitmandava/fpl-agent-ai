@@ -269,6 +269,8 @@ class PlanOptions:
     # Locked/banned player ids for this request; None = use the team's memory.
     locked: frozenset[int] | None = None
     banned: frozenset[int] | None = None
+    # Mini-league rival for close captaincy calls (entry id); None = the league's target.
+    rival: int | None = None
 
 
 @dataclass
@@ -337,7 +339,9 @@ def plan_from_setup(setup: Setup, opts: PlanOptions, record: bool = True) -> Pla
 
     rec = build_recommendation(result, setup.players, forecast, state.squad, state.selling_prices,
                                baseline=baseline, fixtures=setup.fixtures, teams=setup.teams,
-                               bank=team_state.bank)
+                               bank=team_state.bank,
+                               **_captain_rival(setup, opts.rival, forecast,
+                                                result.gameweeks[0] if result.gameweeks else setup.planning_gw))
     gws = values.weeks if values else list(range(setup.planning_gw, setup.planning_gw + opts.horizon))
     advice = chip_outlook(picks, values, setup.chips,
                           fixture_calendar(setup.fixtures, setup.teams, gws), names=names)
@@ -347,6 +351,22 @@ def plan_from_setup(setup: Setup, opts: PlanOptions, record: bool = True) -> Pla
         memory.save()
     return Plan(rec, setup, team_state, forecast, advice,
                 {"free_transfers": ft_src, "bank": bank_src}, model.ratings, result, baseline, picks)
+
+
+def _captain_rival(setup: Setup, rival_entry: int | None, forecast: pd.DataFrame, gw: int) -> dict:
+    """Rival name, their likely captain in *gw* and whether you trail them (for close captaincy calls)."""
+    from fpl_agent.league import likely_captain
+
+    league = setup.league
+    if league is None or league.mine is None:
+        return {}
+    others = [r for r in league.rivals if r.entry != league.me]
+    rival = next((r for r in others if r.entry == rival_entry), None) or league.target
+    if rival is None or not rival.squad:
+        return {}
+    return {"rival_name": rival.manager_name or rival.team_name,
+            "rival_captain": likely_captain(rival.squad, setup.players, forecast, gw),
+            "chasing": rival.total >= league.mine.total}
 
 
 def _chip_plan(setup: Setup, opts: PlanOptions, team_state: TeamState,

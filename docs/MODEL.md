@@ -330,8 +330,27 @@ alternative shows his return record ("returned 9/11, 9 in a row") so you can
 take the steadier one. These are listed
 because the model can't tell them apart with confidence. The choice between
 them is yours, and is where league ownership matters. The 3-per-club rule is not
-checked for alternatives. If the captain and vice are within 0.3 xPts, the
-rationale says so.
+checked for alternatives.
+
+**Captaincy** (`captain_call`). The armband goes to the starter with the most
+xPts. If others are within **0.3 xPts** it's a close call, and the tie is
+broken in this order:
+
+1. If you trail your mini-league rival and one of the close options is their
+   likely captain (the best xPts in their XI; real picks are hidden until the
+   deadline), take the best of the others: a **differential**.
+2. If you lead and their likely captain is among the close options, take him:
+   **cover**.
+3. Otherwise take the option **likeliest to return** (`p_return_next`).
+
+The plan shows a shortlist (top 4 starters, more if more are close) with xPts,
+gap to the best, chance of return and return record. Why chance of return
+only breaks ties: a walk-forward test over GW4–11 (2026/27, 314 candidates
+with 3.5+ xPts) found that once xPts is known, nothing added significantly:
+chance of return t = +0.8, form over the last 4 t = +0.3, influence t = −0.2,
+ICT t = −1.0. Chance of return predicts *whether* a player returns (33% →
+54% from lowest to highest third), not how many points beyond xPts. The armband
+doubles points, so it needs goals and assists, not a 2-point DC return.
 
 ---
 
@@ -354,9 +373,9 @@ Fetched on every sync, from your first private classic league (or
 Rivals' picks become public only after a deadline, so the comparison uses their
 squads from the gameweek just locked, held unchanged.
 
-The league layer does **not** change the optimiser yet. It informs your choice
-among close calls and captains. Planned next steps: a "prefer differentials vs
-the leader" tie-break, and a win-probability mode for the last ~10 gameweeks.
+The league layer does **not** change the optimiser yet, apart from breaking
+close captaincy calls (section 6). It informs your choice among close calls.
+Planned next step: a win-probability mode for the last ~10 gameweeks.
 
 ---
 
